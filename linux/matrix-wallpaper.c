@@ -205,6 +205,8 @@ struct glitch_state {
 };
 
 struct output_state {
+    bool in_use;
+    bool needs_recreate;
     uint32_t global_name;
     struct wl_output *wl_output;
     struct wl_surface *surface;
@@ -787,6 +789,11 @@ static void layer_surface_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
     (void)ls;
     struct output_state *out = data;
     out->configured = false;
+    if (out->layer_surface) { zwlr_layer_surface_v1_destroy(out->layer_surface); out->layer_surface = NULL; }
+    if (out->surface) { wl_surface_destroy(out->surface); out->surface = NULL; }
+    if (out->in_use && out->wl_output) {
+        out->needs_recreate = true;
+    }
 }
 
 static const struct zwlr_layer_surface_v1_listener layer_surface_listener = {
@@ -831,6 +838,8 @@ static void destroy_output_state(struct output_state *out) {
     if (out->surface) { wl_surface_destroy(out->surface); out->surface = NULL; }
     if (out->wl_output) { wl_output_destroy(out->wl_output); out->wl_output = NULL; }
     out->configured = false;
+    out->needs_recreate = false;
+    out->in_use = false;
     out->global_name = 0;
 }
 
@@ -844,12 +853,17 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
     } else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
         app->layer_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, version < 4 ? version : 4);
     } else if (strcmp(interface, wl_output_interface.name) == 0) {
-        if (app->output_count < MAX_OUTPUTS) {
-            struct output_state *out = &app->outputs[app->output_count++];
-            memset(out, 0, sizeof(*out));
-            out->global_name = name;
-            out->wl_output = wl_registry_bind(reg, name, &wl_output_interface, version < 3 ? version : 3);
-            if (app->compositor && app->layer_shell) setup_output_layer(app, out);
+        /* Find a stable free slot (never shift slots in memory so listener pointers stay valid) */
+        for (int i = 0; i < MAX_OUTPUTS; i++) {
+            if (!app->outputs[i].in_use) {
+                struct output_state *out = &app->outputs[i];
+                memset(out, 0, sizeof(*out));
+                out->in_use = true;
+                out->global_name = name;
+                out->wl_output = wl_registry_bind(reg, name, &wl_output_interface, version < 3 ? version : 3);
+                if (app->compositor && app->layer_shell) setup_output_layer(app, out);
+                break;
+            }
         }
     }
 }
@@ -857,11 +871,9 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
 static void registry_global_remove(void *data, struct wl_registry *reg, uint32_t name) {
     (void)reg;
     struct app_state *app = data;
-    for (int i = 0; i < app->output_count; i++) {
-        if (app->outputs[i].global_name == name) {
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (app->outputs[i].in_use && app->outputs[i].global_name == name) {
             destroy_output_state(&app->outputs[i]);
-            for (int j = i; j < app->output_count - 1; j++) app->outputs[j] = app->outputs[j + 1];
-            app->output_count--;
             break;
         }
     }
@@ -902,7 +914,9 @@ int main(void) {
         return 1;
     }
 
-    for (int i = 0; i < g_app.output_count; i++) setup_output_layer(&g_app, &g_app.outputs[i]);
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (g_app.outputs[i].in_use) setup_output_layer(&g_app, &g_app.outputs[i]);
+    }
     wl_display_roundtrip(g_app.display);
 
     int wl_fd = wl_display_get_fd(g_app.display);
@@ -938,14 +952,22 @@ int main(void) {
             double dt = (double)(t - last_frame) / 1000.0;
             if (dt > 0.1) dt = 0.033;
             last_frame = t;
-            for (int i = 0; i < g_app.output_count; i++) {
-                render_output(&g_app.outputs[i], dt);
+            for (int i = 0; i < MAX_OUTPUTS; i++) {
+                struct output_state *out = &g_app.outputs[i];
+                if (!out->in_use) continue;
+                if (out->needs_recreate) {
+                    out->needs_recreate = false;
+                    setup_output_layer(&g_app, out);
+                }
+                if (out->configured) render_output(out, dt);
             }
             next_frame = t + FRAME_MS;
         }
     }
 
-    for (int i = 0; i < g_app.output_count; i++) destroy_output_state(&g_app.outputs[i]);
+    for (int i = 0; i < MAX_OUTPUTS; i++) {
+        if (g_app.outputs[i].in_use) destroy_output_state(&g_app.outputs[i]);
+    }
     destroy_glyph_sprites();
     if (g_app.layer_shell) zwlr_layer_shell_v1_destroy(g_app.layer_shell);
     if (g_app.shm) wl_shm_destroy(g_app.shm);
