@@ -1,5 +1,7 @@
 # Ghost Matrix 3D Wallpaper
 
+<img width="2560" height="1600" alt="Screenshot_2026-12-06_15-44-57" src="https://github.com/user-attachments/assets/547db285-63e9-4d33-80a8-2c247ddc9960" />
+
 A cross-platform, haunted **3D purple Matrix rain** live wallpaper for **Linux, Windows, and macOS**.
 
 ### Features
