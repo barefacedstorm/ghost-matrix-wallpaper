@@ -1,5 +1,7 @@
 # Ghost Matrix 3D Wallpaper
 
+![Ghost Matrix 3D Wallpaper Preview](assets/preview.gif)
+
 A cross-platform, haunted **3D purple Matrix rain** live wallpaper for **Linux, Windows, and macOS**.
 
 ### Features
