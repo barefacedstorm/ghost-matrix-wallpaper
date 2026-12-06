@@ -1,6 +1,7 @@
 # Ghost Matrix 3D Wallpaper
 
 <img width="2560" height="1600" alt="Screenshot_2026-12-06_15-44-57" src="https://github.com/user-attachments/assets/547db285-63e9-4d33-80a8-2c247ddc9960" />
+<img width="640" height="400" alt="preview" src="https://github.com/user-attachments/assets/56a7592b-b2cc-4bb6-a281-53727c8fee12" />
 
 A cross-platform, haunted **3D purple Matrix rain** live wallpaper for **Linux, Windows, and macOS**.
 
@@ -57,14 +58,6 @@ systemctl --user start matrix-wallpaper   # Resume
   Pins a click-through `WKWebView` at desktop level behind your icons on all displays.
 - **Option B — Plash (free on Mac App Store / GitHub):**
   - Open **Plash** → **Add Website** → point it to `web/index.html`.
-
----
-
-## Automated GitHub Releases
-Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) triggers [release.yml](.github/workflows/release.yml) to build and attach ready-to-download packages for:
-- `ghost-matrix-wallpaper-linux-x86_64.tar.gz`
-- `ghost-matrix-wallpaper-windows-web.zip`
-- `ghost-matrix-wallpaper-macos.zip`
 
 ## License
 MIT
