@@ -1,0 +1,9 @@
+# Build outputs
+linux/matrix-wallpaper
+linux/*-protocol.c
+linux/*-protocol.h
+macos/GhostMatrixWallpaper.app/
+dist/
+*.tar.gz
+*.zip
+.DS_Store

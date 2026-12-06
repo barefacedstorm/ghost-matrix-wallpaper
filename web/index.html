@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Ghost Matrix 3D Wallpaper</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #06010c;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const NUM_STREAMS = 165;
+  const TAIL_LEN = 14;
+  const SPRITE_SIZE = 48;
+  const WORLD_X = 3.4;
+  const WORLD_Y = 2.4;
+  const Z_NEAR = 0.30;
+  const Z_FAR = 8.0;
+
+  // Authentic Matrix film character set (0..46 horizontally mirrored Katakana + 日)
+  const KATAKANA_MIRROR_COUNT = 47;
+  const GLYPHS = [
+    'ｱ','ｲ','ｳ','ｴ','ｵ','ｶ','ｷ','ｸ','ｹ','ｺ',
+    'ｻ','ｼ','ｽ','ｾ','ｿ','ﾀ','ﾁ','ﾂ','ﾃ','ﾄ',
+    'ﾅ','ﾆ','ﾇ','ﾈ','ﾉ','ﾊ','ﾋ','ﾌ','ﾍ','ﾎ',
+    'ﾏ','ﾐ','ﾑ','ﾒ','ﾓ','ﾔ','ﾕ','ﾖ','ﾗ','ﾘ',
+    'ﾙ','ﾚ','ﾛ','ﾜ','ｦ','ﾝ','日',
+    '0','1','2','3','4','5','7','8','9','Z',
+    ':','.','"','=','*','+','-','<','>','¦','|','ｰ'
+  ];
+
+  const GHOST_WHISPERS = [
+    'WAKE UP',
+    'WE ARE STILL HERE',
+    'DO NOT LOOK AWAY',
+    'SIGNAL CORRUPTED',
+    'WHO IS WATCHING',
+    'GHOST IN THE MACHINE',
+    'TRACE DETECTED',
+    'THERE IS NO SPOON',
+    'SYSTEM POSSESSED',
+    'IT SEES YOU'
+  ];
+
+  const TIER_COLORS = [
+    '#2e044e', // 0: 3D extrusion shadow
+    '#8b28e0', // 1: deep violet
+    '#c084fc', // 2: neon purple
+    '#f5d0fe', // 3: bright head
+    '#f43f94'  // 4: haunted crimson-magenta glitch
+  ];
+
+  // Pre-render 5 color tiers x 69 glyphs into offscreen canvases
+  const sprites = Array.from({ length: 5 }, (_, tier) =>
+    GLYPHS.map((ch, idx) => {
+      const sc = document.createElement('canvas');
+      sc.width = SPRITE_SIZE;
+      sc.height = SPRITE_SIZE;
+      const sctx = sc.getContext('2d');
+      sctx.textAlign = 'center';
+      sctx.textBaseline = 'middle';
+      sctx.font = 'bold 30px "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
+
+      if (idx < KATAKANA_MIRROR_COUNT) {
+        sctx.translate(SPRITE_SIZE, 0);
+        sctx.scale(-1, 1);
+      }
+      if (tier >= 2) {
+        sctx.shadowColor = tier === 4 ? 'rgba(244,63,148,0.85)' : 'rgba(168,85,247,0.85)';
+        sctx.shadowBlur = tier === 3 ? 10 : 6;
+      }
+      sctx.fillStyle = TIER_COLORS[tier];
+      sctx.fillText(ch, SPRITE_SIZE / 2, SPRITE_SIZE / 2 + 1);
+      return sc;
+    })
+  );
+
+  // Procedural 3D sculpted Matrix character reliefs (Neo, Morpheus, Smith, Trinity)
+  const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
+  const gauss = (d, s) => Math.exp(-(d * d) / (2 * s * s));
+  const ellDist = (x, y, cx, cy, rx, ry) => Math.hypot((x - cx) / rx, (y - cy) / ry);
+  const smoothstep = (x) => { const c = clamp(x); return c * c * (3 - 2 * c); };
+
+  function buildFace(kind) {
+    const pts = [];
+    const cols = 29, rows = 33;
+    const [headRx, headRy, headCy] =
+      kind === 'morpheus' ? [0.56, 0.72, -0.05] :
+      kind === 'trinity'  ? [0.47, 0.68, -0.06] :
+      kind === 'smith'    ? [0.50, 0.70, -0.05] :
+                            [0.49, 0.70, -0.06];
+
+    for (let r = 0; r < rows; r++) {
+      const y = -1.05 + (2.15 * r) / (rows - 1);
+      for (let c = 0; c < cols; c++) {
+        const x = -0.95 + (1.90 * c) / (cols - 1);
+        const jawTaper = 1.0 - 0.24 * clamp((y - 0.12) / 0.60);
+        const hd = ellDist(x, y, 0, headCy, headRx * jawTaper, headRy);
+
+        let bright = 0, z = 0;
+        const inFace = hd < 1.0;
+
+        if (inFace) {
+          z = Math.sqrt(Math.max(0, 1 - hd * hd)) * 0.48;
+          bright = 0.28 + 0.35 * (1 - hd);
+          if (hd > 0.80) bright += 0.30 * (1 - Math.abs(hd - 0.90) / 0.12);
+
+          for (const side of [-1, 1]) {
+            const cd = ellDist(x, y, side * 0.27, 0.12, 0.14, 0.10);
+            if (cd < 1) { bright += 0.32 * (1 - cd); z += 0.08 * (1 - cd); }
+          }
+          const nd = ellDist(x, y, 0, 0.08, 0.075, 0.22);
+          if (nd < 1) { bright += 0.42 * (1 - nd); z += 0.18 * (1 - nd); }
+
+          if (y > -0.26 && y < -0.14 && Math.abs(x) < 0.38) {
+            const g = gauss(y + 0.20, 0.04);
+            bright += 0.25 * g; z += 0.07 * g;
+          }
+          const md = ellDist(x, y, 0, 0.36, 0.17, 0.045);
+          if (md < 1) { bright += 0.38 * (1 - md); z += 0.06 * (1 - md); }
+
+          for (const side of [-1, 1]) {
+            const [gx, gy, grx, gry] =
+              kind === 'morpheus' ? [side * 0.20, -0.09, 0.155, 0.13] :
+              kind === 'smith'    ? [side * 0.21, -0.09, 0.18, 0.095] :
+              kind === 'trinity'  ? [side * 0.20, -0.09, 0.18, 0.08] :
+                                    [side * 0.20, -0.09, 0.17, 0.09];
+            const gd = kind === 'smith'
+              ? Math.max(Math.abs(x - gx) / grx, Math.abs(y - gy) / gry)
+              : ellDist(x, y, gx, gy, grx, gry);
+            if (gd < 1.15) {
+              z += 0.14;
+              if (gd < 0.82) {
+                const glint = gauss((x - gx) - (y - gy) * 1.1 + 0.04, 0.032);
+                bright = 0.05 + 0.95 * glint;
+              } else {
+                bright = 0.95;
+              }
+            }
+          }
+          if (Math.abs(x) < 0.06 && Math.abs(y + 0.10) < 0.035) {
+            bright = Math.max(bright, 0.90); z += 0.16;
+          }
+          if (kind === 'morpheus') {
+            const dome = ellDist(x, y, -0.10, -0.52, 0.20, 0.14);
+            if (dome < 1) bright += 0.45 * (1 - dome);
+          } else if (kind === 'neo' && y < -0.34) {
+            bright = Math.max(bright, 0.58);
+          } else if (kind === 'smith' && y < -0.32) {
+            bright = Math.max(bright, 0.62 - 0.35 * gauss(x + 0.18, 0.04));
+          } else if (kind === 'trinity' && y < -0.28) {
+            bright = Math.max(bright, 0.68);
+          }
+        }
+
+        if (y > 0.54) {
+          const sh = ellDist(x, y, 0, 1.15, 0.95, 0.62);
+          if (sh < 1) {
+            if (!inFace) { z = 0.14 * (1 - sh); bright = Math.max(bright, 0.32 * (1 - sh * 0.5)); }
+            if (kind === 'smith') {
+              if (Math.abs(x) < 0.075 && y > 0.64) { bright = 0.85; z = 0.24; }
+            } else if (Math.abs(Math.abs(x) - (0.22 + (y - 0.54) * 0.35)) < 0.07) {
+              bright = Math.max(bright, 0.78); z = Math.max(z, 0.24);
+            }
+          }
+        }
+
+        if (bright >= 0.34) {
+          const tier = bright >= 0.78 ? 3 : (bright >= 0.52 ? 2 : 1);
+          pts.push({ x, y, z, tier });
+        }
+      }
+    }
+    return pts;
+  }
+
+  const MATRIX_FACES = ['neo', 'morpheus', 'smith', 'trinity'].map(buildFace);
+
+  // Cached abyssal purple CRT background
+  let bgCache = null;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+
+    bgCache = document.createElement('canvas');
+    bgCache.width = canvas.width;
+    bgCache.height = canvas.height;
+    const bctx = bgCache.getContext('2d');
+    const grad = bctx.createRadialGradient(
+      canvas.width * 0.5, canvas.height * 0.5, 16,
+      canvas.width * 0.5, canvas.height * 0.5, canvas.width * 0.68
+    );
+    grad.addColorStop(0, '#140426');
+    grad.addColorStop(0.55, '#080210');
+    grad.addColorStop(1, '#030007');
+    bctx.fillStyle = grad;
+    bctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    bctx.fillStyle = 'rgba(0,0,0,0.22)';
+    for (let y = 0; y < canvas.height; y += 3) {
+      bctx.fillRect(0, y, canvas.width, 1);
+    }
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  function resetStream(s, zMin, zMax) {
+    s.x = (Math.random() * 2 - 1) * WORLD_X;
+    s.y = (Math.random() * 2 - 1) * WORLD_Y - 0.6;
+    s.z = zMin + Math.random() * (zMax - zMin);
+    s.fallSpeed = 0.45 + Math.random() * 0.70;
+    s.spacing = 0.115 + Math.random() * 0.035;
+    s.mutTimer = Math.random() * 0.09;
+    s.glyphs = Array.from({ length: TAIL_LEN }, () => (Math.random() * GLYPHS.length) | 0);
+    s.camZ = s.z;
+  }
+
+  const streams = Array.from({ length: NUM_STREAMS }, () => {
+    const s = {};
+    resetStream(s, Z_NEAR + 0.2, Z_FAR);
+    return s;
+  });
+
+  const face = { active: false, subliminal: false, faceIdx: 0, lastIdx: -1, timer: 3.5, ax: 0, ay: 0, az: 2.35, parts: [] };
+  const whisper = { active: false, idx: 0, timer: 6.0, duration: 2.0, nx: 0.3, ny: 0.4 };
+  const glitch = { timer: 2.8, activeTime: 0, sliceY: 0, sliceH: 80, shearX: 0, blackout: false };
+
+  function startFace(camX, camY, subliminal) {
+    let idx = (Math.random() * MATRIX_FACES.length) | 0;
+    if (idx === face.lastIdx) idx = (idx + 1) % MATRIX_FACES.length;
+    face.active = true;
+    face.subliminal = subliminal;
+    face.faceIdx = idx;
+    face.lastIdx = idx;
+    face.timer = 0;
+    if (subliminal) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      face.ax = camX + side * (0.65 + Math.random() * 0.45);
+      face.ay = camY + (Math.random() * 2 - 1) * 0.25;
+      face.az = 2.35;
+    } else {
+      face.ax = camX + (Math.random() * 2 - 1) * 0.30;
+      face.ay = camY - 0.05;
+      face.az = 2.35;
+    }
+    const pts = MATRIX_FACES[idx];
+    face.parts = pts.map((pt) => ({
+      sx: pt.x * 1.15 + (Math.random() * 2 - 1) * 1.1,
+      sy: pt.y * 1.15 - 1.2 - Math.random() * 1.6,
+      sz: (Math.random() * 2 - 1) * 1.4,
+      fallV: 0.75 + Math.random() * 0.95,
+      glyph: (Math.random() * GLYPHS.length) | 0,
+      mutTimer: Math.random() * 0.1
+    }));
+  }
+
+  function drawSprite(spr, sx, sy, size, alpha) {
+    if (alpha <= 0.02 || size < 3) return;
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(spr, sx - size * 0.5, sy - size * 0.5, size, size);
+  }
+
+  let elapsed = 0;
+  let lastTs = performance.now();
+
+  function frame(now) {
+    const dt = Math.min(0.08, (now - lastTs) / 1000);
+    lastTs = now;
+    elapsed += dt;
+    const t = elapsed;
+
+    const w = canvas.width, h = canvas.height;
+    const cx = w * 0.5, cy = h * 0.5;
+    const fov = Math.min(w, h) * 0.82;
+
+    const flySpeed = 0.72 + 0.18 * Math.sin(t * 0.23);
+    const camX = Math.sin(t * 0.27) * 0.75 + Math.sin(t * 0.11) * 0.35;
+    const camY = Math.cos(t * 0.19) * 0.28;
+    const yaw   = Math.sin(t * 0.21) * 0.26;
+    const pitch = Math.sin(t * 0.15) * 0.10;
+    const roll  = Math.sin(t * 0.27) * 0.065;
+
+    const cyY = Math.cos(yaw),   syY = Math.sin(yaw);
+    const cpP = Math.cos(pitch), spP = Math.sin(pitch);
+    const crR = Math.cos(roll),  srR = Math.sin(roll);
+
+    // Update glitch
+    if (glitch.activeTime > 0) {
+      glitch.activeTime -= dt;
+      if (Math.random() > 0.55) glitch.shearX = (Math.random() * 2 - 1) * 34;
+    } else {
+      glitch.timer -= dt;
+      if (glitch.timer <= 0) {
+        glitch.activeTime = 0.09 + Math.random() * 0.19;
+        glitch.timer = 2.2 + Math.random() * 5.2;
+        glitch.sliceY = Math.random() * h;
+        glitch.sliceH = 35 + Math.random() * 140;
+        glitch.shearX = (Math.random() * 2 - 1) * 36;
+        glitch.blackout = Math.random() < 0.18;
+      }
+    }
+    const glitching = glitch.activeTime > 0;
+
+    // Update streams
+    for (const s of streams) {
+      s.z -= flySpeed * dt;
+      s.y += s.fallSpeed * dt;
+      s.mutTimer -= dt;
+      if (s.mutTimer <= 0) {
+        s.mutTimer = 0.04 + Math.random() * 0.08;
+        s.glyphs[0] = (Math.random() * GLYPHS.length) | 0;
+        s.glyphs[(Math.random() * TAIL_LEN) | 0] = (Math.random() * GLYPHS.length) | 0;
+        s.glyphs[(Math.random() * TAIL_LEN) | 0] = (Math.random() * GLYPHS.length) | 0;
+      }
+      if (s.z < Z_NEAR) resetStream(s, Z_FAR - 0.8, Z_FAR + 0.6);
+      if (s.y - TAIL_LEN * s.spacing > WORLD_Y + 0.8) s.y = -WORLD_Y - Math.random() * 0.8;
+
+      const dx = s.x - camX, dy = s.y - camY, dz = s.z;
+      const zx = -dx * syY + dz * cyY;
+      s.camZ = -dy * spP + zx * cpP;
+    }
+    streams.sort((a, b) => b.camZ - a.camZ);
+
+    // Draw cached background
+    ctx.globalAlpha = 1;
+    ctx.drawImage(bgCache, 0, 0);
+
+    // Draw 3D streams
+    for (const s of streams) {
+      if (s.camZ < Z_NEAR || s.camZ > Z_FAR + 1) continue;
+      const depthNorm = clamp(1 - (s.camZ - Z_NEAR) / (Z_FAR - Z_NEAR));
+
+      for (let k = TAIL_LEN - 1; k >= 0; k--) {
+        const wx = s.x - camX;
+        const wy = (s.y - k * s.spacing) - camY;
+        const wz = s.z;
+
+        const x1 =  wx * cyY + wz * syY;
+        const z1 = -wx * syY + wz * cyY;
+        const y2 =  wy * cpP + z1 * spP;
+        const z2 = -wy * spP + z1 * cpP;
+        if (z2 < Z_NEAR) continue;
+
+        const x3 = x1 * crR - y2 * srR;
+        const y3 = x1 * srR + y2 * crR;
+        const invZ = 1 / z2;
+        const sx = cx + x3 * fov * invZ;
+        const sy = cy + y3 * fov * invZ;
+        const pxSize = 0.145 * fov * invZ;
+
+        if (sx < -pxSize || sx > w + pxSize || sy < -pxSize || sy > h + pxSize) continue;
+
+        const alpha = clamp((1 - k / TAIL_LEN) * (0.22 + 0.78 * depthNorm));
+        const gidx = s.glyphs[k];
+
+        if (pxSize > 16 && alpha > 0.18) {
+          const layers = pxSize > 38 ? 3 : 2;
+          const vx = (sx - cx) * 0.015 * depthNorm;
+          const vy = (sy - cy) * 0.015 * depthNorm;
+          for (let l = layers; l >= 1; l--) {
+            const frac = l / layers;
+            drawSprite(sprites[0][gidx], sx - vx * l, sy - vy * l, pxSize * (1 - 0.045 * l), alpha * (0.58 - 0.14 * frac));
+          }
+        }
+        const tier = k === 0 ? 3 : (k <= 3 && depthNorm > 0.35 ? 2 : 1);
+        drawSprite(sprites[tier][gidx], sx, sy, pxSize, alpha);
+      }
+    }
+
+    // Update & draw viewer-tracking haunted 3D face
+    if (!face.active) {
+      face.timer -= dt;
+      if (face.timer <= 0) startFace(camX, camY, face.lastIdx !== -1 && Math.random() < 0.30);
+    } else {
+      face.timer += dt;
+      const tForm = face.subliminal ? 0.08 : 2.4;
+      const tHold = face.subliminal ? 0.34 : 7.6;
+      const tEnd  = face.subliminal ? 0.55 : 10.4;
+
+      if (face.timer >= tEnd) {
+        face.active = false;
+        face.timer = face.subliminal ? (5 + Math.random() * 6) : (10 + Math.random() * 9);
+      } else {
+        const pts = MATRIX_FACES[face.faceIdx];
+        const faceScale = face.subliminal ? 0.85 : 0.96;
+        const breathe = 1 + 0.03 * Math.sin(face.timer * 2.4);
+        const creepZ = face.subliminal ? 0 : 0.78 * smoothstep(face.timer / tHold);
+        const formU = smoothstep(face.timer / tForm);
+        const dissT = face.timer > tHold ? (face.timer - tHold) / (tEnd - tHold) : 0;
+        const gAlpha = face.subliminal
+          ? 0.42 * (1 - dissT)
+          : (face.timer < 0.6 ? face.timer / 0.6 : (dissT > 0 ? 1 - smoothstep(dissT) : 1));
+
+        const cwx = face.ax - camX, cwy = face.ay - camY, cwz = face.az - creepZ;
+        const cx1 =  cwx * cyY + cwz * syY;
+        const cz1 = -cwx * syY + cwz * cyY;
+        const cy2 =  cwy * cpP + cz1 * spP;
+        const cz2 = -cwy * spP + cz1 * cpP;
+        const fcx = cx1 * crR - cy2 * srR;
+        const fcy = cx1 * srR + cy2 * crR;
+        const fcz = Math.max(Z_NEAR + 0.45, cz2);
+
+        const jYaw = (glitching || Math.random() < 0.035) ? (Math.random() * 2 - 1) * 0.09 : 0;
+        const jPit = (glitching || Math.random() < 0.035) ? (Math.random() * 2 - 1) * 0.06 : 0;
+        const lookYaw = Math.atan2(fcx, fcz) + jYaw;
+        const lookPit = -Math.atan2(fcy, Math.hypot(fcx, fcz)) + jPit;
+        const cLY = Math.cos(lookYaw), sLY = Math.sin(lookYaw);
+        const cLP = Math.cos(lookPit), sLP = Math.sin(lookPit);
+
+        for (let i = 0; i < pts.length; i++) {
+          const pt = pts[i], p = face.parts[i];
+          p.mutTimer -= dt;
+          if (p.mutTimer <= 0) {
+            p.mutTimer = 0.04 + Math.random() * 0.09;
+            p.glyph = (Math.random() * GLYPHS.length) | 0;
+          }
+
+          const tx = pt.x * faceScale * breathe;
+          const ty = pt.y * faceScale * breathe;
+          const tz = -pt.z * faceScale;
+          let lx, ly, lz;
+          if (face.timer < tForm && !face.subliminal) {
+            lx = p.sx + (tx - p.sx) * formU;
+            ly = p.sy + (ty - p.sy) * formU;
+            lz = p.sz + (tz - p.sz) * formU;
+          } else if (face.timer <= tHold) {
+            lx = tx; ly = ty; lz = tz;
+          } else {
+            const df = face.timer - tHold;
+            lx = tx + Math.sin(i * 2.3 + df * 5) * 0.14 * df;
+            ly = ty + p.fallV * df * df * 0.65;
+            lz = tz + 0.25 * df;
+          }
+
+          const py1 =  ly * cLP - lz * sLP;
+          const pz1 =  ly * sLP + lz * cLP;
+          const px2 =  lx * cLY + pz1 * sLY;
+          const pz2 = -lx * sLY + pz1 * cLY;
+          const x3 = fcx + px2, y3 = fcy + py1, z2 = fcz + pz2;
+          if (z2 < Z_NEAR) continue;
+
+          const invZ = 1 / z2;
+          let sx = cx + x3 * fov * invZ;
+          const sy = cy + y3 * fov * invZ;
+          const pxSize = 0.078 * fov * invZ;
+          const inTear = glitching && sy >= glitch.sliceY && sy <= glitch.sliceY + glitch.sliceH;
+          if (inTear) sx += glitch.shearX;
+          if (sx < -pxSize || sx > w + pxSize || sy < -pxSize || sy > h + pxSize) continue;
+
+          const a = gAlpha * (pt.tier === 3 ? 0.98 : (pt.tier === 2 ? 0.78 : 0.50));
+          if (pt.tier >= 2 && pxSize > 14) {
+            drawSprite(sprites[0][p.glyph], sx - (sx - cx) * 0.015, sy - (sy - cy) * 0.015, pxSize * 0.96, a * 0.55);
+          }
+          if ((glitching || face.subliminal) && pt.tier === 3) {
+            drawSprite(sprites[4][p.glyph], sx + 9, sy - 2, pxSize * 1.03, a * 0.50);
+          }
+          const dTier = (inTear && Math.random() < 0.35) ? 4 : pt.tier;
+          drawSprite(sprites[dTier][p.glyph], sx, sy, pxSize, a);
+        }
+      }
+    }
+
+    // Ghost whispers
+    if (!whisper.active) {
+      whisper.timer -= dt;
+      if (whisper.timer <= 0) {
+        whisper.active = true;
+        whisper.idx = (Math.random() * GHOST_WHISPERS.length) | 0;
+        whisper.timer = 0;
+        whisper.duration = 1.6 + Math.random() * 1.4;
+        whisper.nx = 0.14 + Math.random() * 0.56;
+        whisper.ny = 0.18 + Math.random() * 0.64;
+      }
+    } else {
+      whisper.timer += dt;
+      if (whisper.timer >= whisper.duration) {
+        whisper.active = false;
+        whisper.timer = 9 + Math.random() * 11;
+      } else {
+        const u = whisper.timer / whisper.duration;
+        const wa = (u < 0.2 ? u / 0.2 : (u > 0.75 ? (1 - u) / 0.25 : 1)) * (glitching ? 0.62 : 0.42);
+        let msg = GHOST_WHISPERS[whisper.idx];
+        if (glitching || Math.random() < 0.22) {
+          const pos = (Math.random() * msg.length) | 0;
+          if (msg[pos] !== ' ') msg = msg.slice(0, pos) + ((Math.random() * 10) | 0) + msg.slice(pos + 1);
+        }
+        const wx = whisper.nx * w + (glitching ? glitch.shearX * 0.5 : 0);
+        const wy = whisper.ny * h;
+        ctx.font = 'bold 24px "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.globalAlpha = wa * 0.55;
+        ctx.fillStyle = '#f43f94';
+        ctx.fillText(msg, wx + 3, wy + 1);
+        ctx.globalAlpha = wa;
+        ctx.fillStyle = '#e9d5ff';
+        ctx.fillText(msg, wx, wy);
+      }
+    }
+
+    // Glitch tear / micro-blackout overlay
+    if (glitching) {
+      ctx.globalAlpha = 1;
+      if (glitch.blackout) {
+        ctx.fillStyle = 'rgba(2,0,6,0.55)';
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.fillStyle = 'rgba(244,63,148,0.16)';
+      ctx.fillRect(0, glitch.sliceY, w, 3);
+      ctx.fillStyle = 'rgba(216,180,254,0.12)';
+      ctx.fillRect(0, glitch.sliceY + glitch.sliceH, w, 2);
+    }
+
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

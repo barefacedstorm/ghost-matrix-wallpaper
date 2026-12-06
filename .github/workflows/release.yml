@@ -1,0 +1,73 @@
+name: Build & Package Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config wayland-protocols libwayland-dev libcairo2-dev libpango1.0-dev
+      - name: Build Linux Wayland binary
+        run: make -C linux
+      - name: Package Linux tarball
+        run: |
+          mkdir -p dist/ghost-matrix-wallpaper-linux
+          cp linux/matrix-wallpaper linux/install.sh linux/uninstall.sh linux/Makefile linux/matrix-wallpaper.c linux/matrix-faces.h linux/wlr-layer-shell-unstable-v1.xml dist/ghost-matrix-wallpaper-linux/
+          tar -czf dist/ghost-matrix-wallpaper-linux-x86_64.tar.gz -C dist ghost-matrix-wallpaper-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-package
+          path: dist/ghost-matrix-wallpaper-linux-x86_64.tar.gz
+
+  windows-web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package Windows & Universal Web zip
+        run: |
+          mkdir -p dist/ghost-matrix-wallpaper-windows
+          cp -r web windows dist/ghost-matrix-wallpaper-windows/
+          (cd dist && zip -r ghost-matrix-wallpaper-windows-web.zip ghost-matrix-wallpaper-windows)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-web-package
+          path: dist/ghost-matrix-wallpaper-windows-web.zip
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build macOS app bundle
+        run: |
+          chmod +x macos/build.sh
+          ./macos/build.sh
+          mkdir -p dist
+          (cd macos && zip -r ../dist/ghost-matrix-wallpaper-macos.zip GhostMatrixWallpaper.app)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-package
+          path: dist/ghost-matrix-wallpaper-macos.zip
+
+  release:
+    needs: [linux, windows-web, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
