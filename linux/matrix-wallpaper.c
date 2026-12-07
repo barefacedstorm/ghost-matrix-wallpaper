@@ -23,6 +23,7 @@
 
 #define MAX_OUTPUTS 8
 #define NUM_STREAMS 165
+#define BALANCED_STREAMS 95
 #define TAIL_LEN 14
 #define SPRITE_SIZE 48
 #define FRAME_MS 42 /* ~24 FPS cinematic & cool */
@@ -33,10 +34,92 @@
 #define Z_FAR 8.0
 
 static volatile sig_atomic_t g_running = 1;
+static volatile sig_atomic_t g_reload_colors = 0;
+
+static int g_frame_ms = FRAME_MS;
+static bool g_paused = false;
+static int g_quality = 1; /* 1 = full, 0 = balanced/light */
 
 static void on_signal(int sig) {
-    (void)sig;
-    g_running = 0;
+    if (sig == SIGUSR1) {
+        g_reload_colors = 1;
+    } else {
+        g_running = 0;
+    }
+}
+
+struct theme_palette {
+    double tier[5][3];    /* 0=shadow, 1=deep, 2=primary, 3=bright, 4=glitch */
+    double halo[3];       /* neon glow around glyphs */
+    double void_c[3];     /* radial bg center */
+    double void_m[3];     /* radial bg mid */
+    double void_e[3];     /* radial bg edge */
+};
+
+static struct theme_palette g_theme;
+
+static bool parse_hex_rgb(const char *hex, double out[3]) {
+    if (!hex) return false;
+    if (hex[0] == '#') hex++;
+    if (strlen(hex) < 6) return false;
+    unsigned int r = 0, g = 0, b = 0;
+    if (sscanf(hex, "%2x%2x%2x", &r, &g, &b) != 3) return false;
+    out[0] = r / 255.0;
+    out[1] = g / 255.0;
+    out[2] = b / 255.0;
+    return true;
+}
+
+static void load_theme_colors(void) {
+    /* Default purple Matrix palette */
+    parse_hex_rgb("#2E044E", g_theme.tier[0]);
+    parse_hex_rgb("#8B28E0", g_theme.tier[1]);
+    parse_hex_rgb("#C084FC", g_theme.tier[2]);
+    parse_hex_rgb("#F5D0FE", g_theme.tier[3]);
+    parse_hex_rgb("#F43F94", g_theme.tier[4]);
+    parse_hex_rgb("#A855F7", g_theme.halo);
+    parse_hex_rgb("#140426", g_theme.void_c);
+    parse_hex_rgb("#080210", g_theme.void_m);
+    parse_hex_rgb("#030007", g_theme.void_e);
+
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/matrix-theme/colors.conf", home);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+
+    /* Reset performance defaults before reading config */
+    g_frame_ms = FRAME_MS;
+    g_paused = false;
+    g_quality = 1;
+
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char key[64], val[64];
+        if (sscanf(line, "%63[^=]=%63s", key, val) == 2) {
+            if (strcmp(key, "dark") == 0)        parse_hex_rgb(val, g_theme.tier[0]);
+            else if (strcmp(key, "deep") == 0)   parse_hex_rgb(val, g_theme.tier[1]);
+            else if (strcmp(key, "primary") == 0) parse_hex_rgb(val, g_theme.tier[2]);
+            else if (strcmp(key, "bright") == 0) parse_hex_rgb(val, g_theme.tier[3]);
+            else if (strcmp(key, "glitch") == 0) parse_hex_rgb(val, g_theme.tier[4]);
+            else if (strcmp(key, "mid") == 0)    parse_hex_rgb(val, g_theme.halo);
+            else if (strcmp(key, "void_center") == 0) parse_hex_rgb(val, g_theme.void_c);
+            else if (strcmp(key, "void_mid") == 0)    parse_hex_rgb(val, g_theme.void_m);
+            else if (strcmp(key, "void_edge") == 0)   parse_hex_rgb(val, g_theme.void_e);
+            else if (strcmp(key, "frame_ms") == 0) {
+                int ms = atoi(val);
+                if (ms < 16) ms = 16;
+                if (ms > 1000) ms = 1000;
+                g_frame_ms = ms;
+            } else if (strcmp(key, "paused") == 0) {
+                g_paused = (atoi(val) != 0);
+            } else if (strcmp(key, "quality") == 0) {
+                g_quality = (atoi(val) != 0) ? 1 : 0;
+            }
+        }
+    }
+    fclose(fp);
 }
 
 /* Authentic Matrix film character set:
@@ -65,18 +148,14 @@ static const char *GLYPHS[] = {
 static cairo_surface_t *g_sprites[5][NUM_GLYPHS];
 
 static void init_glyph_sprites(void) {
-    const double colors[5][3] = {
-        { 46.0 / 255.0,   4.0 / 255.0,  78.0 / 255.0 }, /* extrusion shadow */
-        { 139.0 / 255.0, 40.0 / 255.0, 224.0 / 255.0 }, /* deep violet */
-        { 192.0 / 255.0, 132.0 / 255.0, 252.0 / 255.0 }, /* neon purple */
-        { 245.0 / 255.0, 208.0 / 255.0, 254.0 / 255.0 }, /* bright head */
-        { 244.0 / 255.0,  63.0 / 255.0, 148.0 / 255.0 }, /* haunted crimson-magenta glitch */
-    };
-
     PangoFontDescription *desc = pango_font_description_from_string("JetBrains Mono Bold 26");
 
     for (int tier = 0; tier < 5; tier++) {
         for (int i = 0; i < NUM_GLYPHS; i++) {
+            if (g_sprites[tier][i]) {
+                cairo_surface_destroy(g_sprites[tier][i]);
+                g_sprites[tier][i] = NULL;
+            }
             cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, SPRITE_SIZE, SPRITE_SIZE);
             cairo_t *cr = cairo_create(surf);
             PangoLayout *layout = pango_cairo_create_layout(cr);
@@ -94,10 +173,10 @@ static void init_glyph_sprites(void) {
                 cairo_scale(cr, -1.0, 1.0);
             }
 
-            /* Subtle neon halo for bright head & neon body */
+            /* Subtle neon halo for bright head, neon body, and glitch */
             if (tier >= 2) {
-                cairo_set_source_rgba(cr, 168.0 / 255.0, 85.0 / 255.0, 247.0 / 255.0,
-                                      tier == 3 ? 0.45 : 0.22);
+                const double *hc = (tier == 4) ? g_theme.tier[4] : g_theme.halo;
+                cairo_set_source_rgba(cr, hc[0], hc[1], hc[2], tier == 3 ? 0.45 : 0.22);
                 for (int dx = -2; dx <= 2; dx += 2) {
                     for (int dy = -2; dy <= 2; dy += 2) {
                         if (dx == 0 && dy == 0) continue;
@@ -107,7 +186,7 @@ static void init_glyph_sprites(void) {
                 }
             }
 
-            cairo_set_source_rgb(cr, colors[tier][0], colors[tier][1], colors[tier][2]);
+            cairo_set_source_rgb(cr, g_theme.tier[tier][0], g_theme.tier[tier][1], g_theme.tier[tier][2]);
             cairo_move_to(cr, ox, oy);
             pango_cairo_show_layout(cr, layout);
 
@@ -297,6 +376,33 @@ static bool create_shm_buf(struct wl_shm *shm, struct shm_buf *b, int width, int
     return true;
 }
 
+static void rebuild_output_bg(struct output_state *out) {
+    if (!out->width || !out->height) return;
+    if (out->bg_cache) { cairo_surface_destroy(out->bg_cache); out->bg_cache = NULL; }
+    out->bg_cache = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, out->width, out->height);
+    cairo_t *bcr = cairo_create(out->bg_cache);
+    cairo_pattern_t *bg = cairo_pattern_create_radial(
+        out->width * 0.5, out->height * 0.5, 16.0,
+        out->width * 0.5, out->height * 0.5, out->width * 0.68
+    );
+    cairo_pattern_add_color_stop_rgb(bg, 0.0,  g_theme.void_c[0], g_theme.void_c[1], g_theme.void_c[2]);
+    cairo_pattern_add_color_stop_rgb(bg, 0.55, g_theme.void_m[0], g_theme.void_m[1], g_theme.void_m[2]);
+    cairo_pattern_add_color_stop_rgb(bg, 1.0,  g_theme.void_e[0], g_theme.void_e[1], g_theme.void_e[2]);
+    cairo_set_source(bcr, bg);
+    cairo_paint(bcr);
+    cairo_pattern_destroy(bg);
+
+    /* Subtle CRT scanlines (baked once = 0 runtime CPU cost) */
+    cairo_set_source_rgba(bcr, 0.0, 0.0, 0.0, 0.22);
+    for (int y = 0; y < out->height; y += 3) {
+        cairo_rectangle(bcr, 0, y, out->width, 1);
+    }
+    cairo_fill(bcr);
+
+    cairo_destroy(bcr);
+    cairo_surface_flush(out->bg_cache);
+}
+
 static void init_output_canvas(struct app_state *app, struct output_state *out, int width, int height) {
     if (out->width == width && out->height == height && out->canvas) return;
 
@@ -318,29 +424,7 @@ static void init_output_canvas(struct app_state *app, struct output_state *out, 
     pango_layout_set_font_description(out->whisper_layout, wdesc);
     pango_font_description_free(wdesc);
 
-    /* Pre-render darker abyssal purple void with subtle haunted CRT scanlines */
-    out->bg_cache = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    cairo_t *bcr = cairo_create(out->bg_cache);
-    cairo_pattern_t *bg = cairo_pattern_create_radial(
-        width * 0.5, height * 0.5, 16.0,
-        width * 0.5, height * 0.5, width * 0.68
-    );
-    cairo_pattern_add_color_stop_rgb(bg, 0.0, 20.0 / 255.0,  4.0 / 255.0, 38.0 / 255.0);
-    cairo_pattern_add_color_stop_rgb(bg, 0.55, 8.0 / 255.0,  2.0 / 255.0, 16.0 / 255.0);
-    cairo_pattern_add_color_stop_rgb(bg, 1.0,  3.0 / 255.0,  0.0 / 255.0,  7.0 / 255.0);
-    cairo_set_source(bcr, bg);
-    cairo_paint(bcr);
-    cairo_pattern_destroy(bg);
-
-    /* Subtle CRT scanlines (baked once = 0 runtime CPU cost) */
-    cairo_set_source_rgba(bcr, 0.0, 0.0, 0.0, 0.22);
-    for (int y = 0; y < height; y += 3) {
-        cairo_rectangle(bcr, 0, y, width, 1);
-    }
-    cairo_fill(bcr);
-
-    cairo_destroy(bcr);
-    cairo_surface_flush(out->bg_cache);
+    rebuild_output_bg(out);
 
     for (int i = 0; i < NUM_STREAMS; i++) {
         reset_stream(&out->streams[i], Z_NEAR + 0.2, Z_FAR);
@@ -435,8 +519,10 @@ static void render_output(struct output_state *out, double dt) {
     double cp_pit = cos(pitch), sp_pit = sin(pitch);
     double cr_rol = cos(roll),  sr_rol = sin(roll);
 
+    int active_streams = (g_quality <= 0) ? BALANCED_STREAMS : NUM_STREAMS;
+
     /* Update 3D streams (move forward relative to camera + fall downward + mutate glyphs) */
-    for (int i = 0; i < NUM_STREAMS; i++) {
+    for (int i = 0; i < active_streams; i++) {
         struct stream3d *s = &out->streams[i];
         s->z -= fly_speed * dt;
         s->y += s->fall_speed * dt;
@@ -466,7 +552,7 @@ static void render_output(struct output_state *out, double dt) {
     }
 
     /* Insertion sort indices back-to-front (far -> near) — super fast on nearly-sorted data */
-    for (int i = 1; i < NUM_STREAMS; i++) {
+    for (int i = 1; i < active_streams; i++) {
         int key = out->order[i];
         double key_z = out->streams[key].cam_z;
         int j = i - 1;
@@ -490,7 +576,7 @@ static void render_output(struct output_state *out, double dt) {
     cairo_surface_mark_dirty(out->canvas);
 
     /* Render 3D streams back-to-front with radial 3D extrusion that intensifies as you fly past */
-    for (int idx = 0; idx < NUM_STREAMS; idx++) {
+    for (int idx = 0; idx < active_streams; idx++) {
         struct stream3d *s = &out->streams[out->order[idx]];
         if (s->cam_z < Z_NEAR || s->cam_z > Z_FAR + 1.0) continue;
 
@@ -534,8 +620,9 @@ static void render_output(struct output_state *out, double dt) {
 
             /* Dynamic 3D extrusion layers: as glyphs approach and shift off-center,
              * rear bevel slices pull toward the vanishing point, giving true 3D volume! */
-            if (px_size > 16.0 && alpha > 0.18) {
-                int layers = px_size > 38.0 ? 3 : 2;
+            double ext_min_px = (g_quality <= 0) ? 24.0 : 16.0;
+            if (px_size > ext_min_px && alpha > 0.18) {
+                int layers = (g_quality <= 0) ? 1 : (px_size > 38.0 ? 3 : 2);
                 double vx = (sx - cx) * 0.015 * depth_norm;
                 double vy = (sy - cy) * 0.015 * depth_norm;
                 for (int l = layers; l >= 1; l--) {
@@ -736,13 +823,13 @@ static void render_output(struct output_state *out, double dt) {
             }
             pango_layout_set_text(out->whisper_layout, buf, -1);
 
-            /* Crimson-violet ghost shadow */
-            cairo_set_source_rgba(cr, 244.0 / 255.0, 63.0 / 255.0, 148.0 / 255.0, wa * 0.55);
+            /* Glitch ghost shadow */
+            cairo_set_source_rgba(cr, g_theme.tier[4][0], g_theme.tier[4][1], g_theme.tier[4][2], wa * 0.55);
             cairo_move_to(cr, wx_px + 3.0, wy_px + 1.0);
             pango_cairo_show_layout(cr, out->whisper_layout);
 
-            /* Pale lavender foreground */
-            cairo_set_source_rgba(cr, 233.0 / 255.0, 213.0 / 255.0, 255.0 / 255.0, wa);
+            /* Bright theme foreground */
+            cairo_set_source_rgba(cr, g_theme.tier[3][0], g_theme.tier[3][1], g_theme.tier[3][2], wa);
             cairo_move_to(cr, wx_px, wy_px);
             pango_cairo_show_layout(cr, out->whisper_layout);
         }
@@ -751,15 +838,15 @@ static void render_output(struct output_state *out, double dt) {
     /* Full-frame haunted signal tear / micro-blackout overlay */
     if (glitching) {
         if (gl->blackout) {
-            cairo_set_source_rgba(cr, 2.0 / 255.0, 0.0, 6.0 / 255.0, 0.55);
+            cairo_set_source_rgba(cr, g_theme.void_e[0], g_theme.void_e[1], g_theme.void_e[2], 0.55);
             cairo_rectangle(cr, 0, 0, out->width, out->height);
             cairo_fill(cr);
         }
-        /* Thin corrupted purple/crimson static tear line */
-        cairo_set_source_rgba(cr, 244.0 / 255.0, 63.0 / 255.0, 148.0 / 255.0, 0.16);
+        /* Thin corrupted glitch/bright static tear lines */
+        cairo_set_source_rgba(cr, g_theme.tier[4][0], g_theme.tier[4][1], g_theme.tier[4][2], 0.16);
         cairo_rectangle(cr, 0, gl->slice_y, out->width, 3.0);
         cairo_fill(cr);
-        cairo_set_source_rgba(cr, 216.0 / 255.0, 180.0 / 255.0, 254.0 / 255.0, 0.12);
+        cairo_set_source_rgba(cr, g_theme.tier[3][0], g_theme.tier[3][1], g_theme.tier[3][2], 0.12);
         cairo_rectangle(cr, 0, gl->slice_y + gl->slice_h, out->width, 2.0);
         cairo_fill(cr);
     }
@@ -891,10 +978,17 @@ static int64_t now_ms(void) {
 }
 
 int main(void) {
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* Ensure poll() wakes immediately with EINTR on SIGUSR1 */
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);
     srand((unsigned int)time(NULL) ^ (unsigned int)getpid());
 
+    load_theme_colors();
     init_glyph_sprites();
 
     g_app.display = wl_display_connect(NULL);
@@ -922,6 +1016,7 @@ int main(void) {
     int wl_fd = wl_display_get_fd(g_app.display);
     int64_t last_frame = now_ms();
     int64_t next_frame = last_frame;
+    bool needs_static_frame = g_paused;
 
     while (g_running) {
         while (wl_display_prepare_read(g_app.display) != 0) {
@@ -935,8 +1030,13 @@ int main(void) {
         }
 
         int64_t t = now_ms();
-        int timeout = (int)(next_frame - t);
-        if (timeout < 0) timeout = 0;
+        int timeout;
+        if (g_paused && !needs_static_frame) {
+            timeout = -1; /* Sleep with 0.0% CPU until Wayland event or SIGUSR1 */
+        } else {
+            timeout = (int)(next_frame - t);
+            if (timeout < 0) timeout = 0;
+        }
 
         struct pollfd pfd = { .fd = wl_fd, .events = POLLIN };
         int ret = poll(&pfd, 1, timeout);
@@ -948,9 +1048,25 @@ int main(void) {
         }
 
         t = now_ms();
-        if (t >= next_frame) {
+        if (g_reload_colors) {
+            g_reload_colors = 0;
+            load_theme_colors();
+            init_glyph_sprites();
+            for (int i = 0; i < MAX_OUTPUTS; i++) {
+                if (g_app.outputs[i].in_use && g_app.outputs[i].configured) {
+                    rebuild_output_bg(&g_app.outputs[i]);
+                    for (int j = 0; j < NUM_STREAMS; j++) {
+                        g_app.outputs[i].order[j] = j;
+                    }
+                }
+            }
+            last_frame = t;
+            next_frame = t;
+            needs_static_frame = g_paused;
+        }
+        if ((!g_paused && t >= next_frame) || (g_paused && needs_static_frame)) {
             double dt = (double)(t - last_frame) / 1000.0;
-            if (dt > 0.1) dt = 0.033;
+            if (dt > 0.15 || dt <= 0.0) dt = (double)g_frame_ms / 1000.0;
             last_frame = t;
             for (int i = 0; i < MAX_OUTPUTS; i++) {
                 struct output_state *out = &g_app.outputs[i];
@@ -961,7 +1077,11 @@ int main(void) {
                 }
                 if (out->configured) render_output(out, dt);
             }
-            next_frame = t + FRAME_MS;
+            if (g_paused) {
+                needs_static_frame = false;
+            } else {
+                next_frame = t + g_frame_ms;
+            }
         }
     }
 
