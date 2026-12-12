@@ -1,0 +1,68 @@
+{
+  "themePreset": {
+    "type": "dropdown",
+    "value": 0,
+    "text": "Color Theme",
+    "items": [
+      "Ghost Purple (Default)",
+      "Classic Matrix Green",
+      "Cyber Cyan",
+      "Crimson Override",
+      "Amber Terminal",
+      "Custom Accent Color"
+    ]
+  },
+  "customColor": {
+    "type": "color",
+    "value": "#c084fc",
+    "text": "Custom Accent Color"
+  },
+  "targetFps": {
+    "type": "dropdown",
+    "value": 1,
+    "text": "Frame Rate Cap (Consistent Pacing)",
+    "items": [
+      "30 FPS (Eco / Lowest Load)",
+      "45 FPS (Balanced Smooth)",
+      "60 FPS (High Smoothness)"
+    ]
+  },
+  "quality": {
+    "type": "dropdown",
+    "value": 1,
+    "text": "Detail & Resolution Quality",
+    "items": [
+      "Eco (Low GPU/CPU)",
+      "Balanced (Recommended)",
+      "Full (High Detail)"
+    ]
+  },
+  "showCity": {
+    "type": "checkbox",
+    "value": true,
+    "text": "3D Pure-Glyph Megacity Flythrough"
+  },
+  "showClouds": {
+    "type": "checkbox",
+    "value": true,
+    "text": "Volumetric Gradient Clouds"
+  },
+  "enableReboot": {
+    "type": "checkbox",
+    "value": true,
+    "text": "Periodic Hard Reboot & Wormhole (30s Reassembly)"
+  },
+  "rebootInterval": {
+    "type": "slider",
+    "min": 180,
+    "max": 600,
+    "step": 30,
+    "value": 300,
+    "text": "Hard Reboot Min Interval (sec, random 1x-2x -> default 5-10 min)"
+  },
+  "triggerReboot": {
+    "type": "button",
+    "value": "Trigger Hard Reboot Now",
+    "text": "Test Crash / Wormhole / 30s Rebuild"
+  }
+}

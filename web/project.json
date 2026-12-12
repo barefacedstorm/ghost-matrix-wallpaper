@@ -1,11 +1,81 @@
 {
   "contentrating": "Everyone",
-  "description": "3D flying purple Matrix rain with authentic mirrored film glyphs, haunted viewer-tracking 3D character faces, signal tears, and ghost whispers.",
+  "description": "Hardware-accelerated WebGL2 3D pure-glyph Matrix megacity flythrough, volumetric gradient clouds, haunted 3D faces, and periodic Hard Reboot crash/wormhole with 30-second glyph reassembly.",
   "file": "index.html",
   "general": {
-    "properties": {}
+    "properties": {
+      "themepreset": {
+        "order": 1,
+        "text": "Color Theme",
+        "type": "combo",
+        "value": "0",
+        "options": [
+          { "label": "Ghost Purple (Default)", "value": "0" },
+          { "label": "Classic Matrix Green", "value": "1" },
+          { "label": "Cyber Cyan", "value": "2" },
+          { "label": "Crimson Override", "value": "3" },
+          { "label": "Amber Terminal", "value": "4" },
+          { "label": "Custom Accent Color", "value": "5" }
+        ]
+      },
+      "customcolor": {
+        "order": 2,
+        "text": "Custom Accent Color",
+        "type": "color",
+        "value": "0.753 0.518 0.988"
+      },
+      "targetfps": {
+        "order": 3,
+        "text": "Frame Rate Cap",
+        "type": "combo",
+        "value": "1",
+        "options": [
+          { "label": "30 FPS (Eco / Lowest Load)", "value": "0" },
+          { "label": "45 FPS (Balanced Smooth)", "value": "1" },
+          { "label": "60 FPS (High Smoothness)", "value": "2" }
+        ]
+      },
+      "quality": {
+        "order": 4,
+        "text": "Detail Quality",
+        "type": "combo",
+        "value": "1",
+        "options": [
+          { "label": "Eco", "value": "0" },
+          { "label": "Balanced", "value": "1" },
+          { "label": "Full", "value": "2" }
+        ]
+      },
+      "showcity": {
+        "order": 5,
+        "text": "3D Megacity Flythrough",
+        "type": "bool",
+        "value": true
+      },
+      "showclouds": {
+        "order": 6,
+        "text": "Volumetric Gradient Clouds",
+        "type": "bool",
+        "value": true
+      },
+      "enablereboot": {
+        "order": 7,
+        "text": "Periodic Hard Reboot & Wormhole",
+        "type": "bool",
+        "value": true
+      },
+      "rebootinterval": {
+        "order": 8,
+        "text": "Hard Reboot Min Interval (sec, random 1x-2x -> default 5-10 min)",
+        "type": "slider",
+        "min": 180,
+        "max": 600,
+        "value": 300,
+        "editable": true
+      }
+    }
   },
   "title": "Ghost Matrix 3D Wallpaper",
   "type": "web",
-  "version": 1
+  "version": 2
 }

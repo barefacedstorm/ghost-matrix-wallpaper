@@ -3,6 +3,9 @@ linux/matrix-wallpaper
 linux/*-protocol.c
 linux/*-protocol.h
 macos/GhostMatrixWallpaper.app/
+windows/publish/
+windows/**/bin/
+windows/**/obj/
 dist/
 *.tar.gz
 *.zip

@@ -11,7 +11,9 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #06010c;
+    background: #040107;
+    user-select: none;
+    -webkit-user-select: none;
   }
   canvas {
     display: block;
@@ -24,18 +26,59 @@
 <canvas id="c"></canvas>
 <script>
 (() => {
+  'use strict';
+
+  /* ============================================================================
+   * GHOST MATRIX 3D WALLPAPER v2.0 — ZERO-GC WEBGL2 ENGINE (Windows / macOS / Web)
+   *  - Pure-glyph 3D Megacity flythrough (7 architectural textures, zero solid blocks)
+   *  - Volumetric FBM gradient clouds + cosmic aurora night sky
+   *  - 3D Matrix rain + haunted viewer-tracking 3D Matrix faces + whispers
+   *  - Periodic Hard Reboot: Crash Panic -> Ground Dive -> 3D Matrix Wormhole ->
+   *    CRT Power-Off Collapse -> Matrix OS BIOS Console -> 30s 3D Glyph Reassembly
+   *  - Strict zero per-frame allocations (flat memory), fixed FPS pacing,
+   *    auto-pause when hidden/locked/occluded, WebGL context-loss recovery.
+   * ============================================================================ */
+
   const canvas = document.getElementById('c');
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const gl = canvas.getContext('webgl2', {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    desynchronized: false,
+    powerPreference: 'default',
+    preserveDrawingBuffer: false,
+  });
 
-  const NUM_STREAMS = 165;
-  const TAIL_LEN = 14;
-  const SPRITE_SIZE = 48;
-  const WORLD_X = 3.4;
-  const WORLD_Y = 2.4;
-  const Z_NEAR = 0.30;
-  const Z_FAR = 8.0;
+  /* ---- Configuration (updated live via Lively, Wallpaper Engine, native host, or URL) ---- */
+  const cfg = {
+    themePreset: 0,
+    customHex: '#c084fc',
+    targetFps: 45,       /* 30 / 45 / 60 consistent pacing */
+    quality: 1,          /* 0 = Eco, 1 = Balanced, 2 = Full */
+    showCity: true,
+    showClouds: true,
+    enableReboot: true,
+    rebootMinSec: 300,   /* Random 5 to 10 minutes (300..600s) */
+    rebootMaxSec: 600,
+    rebootNow: false,
+    paused: false,
+  };
 
-  // Authentic Matrix film character set (0..46 horizontally mirrored Katakana + 日)
+  /* Parse optional URL query parameters (?fps=30&theme=0&quality=1&rebootNow=1) */
+  try {
+    const qp = new URLSearchParams(window.location.search);
+    if (qp.has('fps')) cfg.targetFps = Math.max(15, Math.min(120, parseInt(qp.get('fps'), 10) || 45));
+    if (qp.has('theme')) cfg.themePreset = Math.max(0, Math.min(5, parseInt(qp.get('theme'), 10) || 0));
+    if (qp.has('color')) cfg.customHex = '#' + qp.get('color').replace(/^#/, '');
+    if (qp.has('quality')) cfg.quality = Math.max(0, Math.min(2, parseInt(qp.get('quality'), 10) || 1));
+    if (qp.has('city')) cfg.showCity = qp.get('city') !== '0';
+    if (qp.has('clouds')) cfg.showClouds = qp.get('clouds') !== '0';
+    if (qp.has('reboot')) cfg.enableReboot = qp.get('reboot') !== '0';
+    if (qp.has('rebootNow')) cfg.rebootNow = qp.get('rebootNow') === '1';
+  } catch (_) {}
+
+  /* ---- Authentic Matrix Glyph Set (0..46 mirrored half-width Katakana + 日) ---- */
   const KATAKANA_MIRROR_COUNT = 47;
   const GLYPHS = [
     'ｱ','ｲ','ｳ','ｴ','ｵ','ｶ','ｷ','ｸ','ｹ','ｺ',
@@ -46,7 +89,7 @@
     '0','1','2','3','4','5','7','8','9','Z',
     ':','.','"','=','*','+','-','<','>','¦','|','ｰ'
   ];
-
+  const NUM_GLYPHS = GLYPHS.length;
   const GHOST_WHISPERS = [
     'WAKE UP',
     'WE ARE STILL HERE',
@@ -60,480 +103,1931 @@
     'IT SEES YOU'
   ];
 
-  const TIER_COLORS = [
-    '#2e044e', // 0: 3D extrusion shadow
-    '#8b28e0', // 1: deep violet
-    '#c084fc', // 2: neon purple
-    '#f5d0fe', // 3: bright head
-    '#f43f94'  // 4: haunted crimson-magenta glitch
+  /* ---- Theme Presets & Dynamic Accent Derivation ---- */
+  const THEME_PRESETS = [
+    { primary: '#c084fc', glitch: '#f43f94' }, /* 0: Ghost Purple */
+    { primary: '#22c55e', glitch: '#00ffaa' }, /* 1: Classic Matrix Green */
+    { primary: '#22d3ee', glitch: '#a855f7' }, /* 2: Cyber Cyan */
+    { primary: '#f43f5e', glitch: '#fb923c' }, /* 3: Crimson Override */
+    { primary: '#f59e0b', glitch: '#ef4444' }, /* 4: Amber Terminal */
   ];
 
-  // Pre-render 5 color tiers x 69 glyphs into offscreen canvases
-  const sprites = Array.from({ length: 5 }, (_, tier) =>
-    GLYPHS.map((ch, idx) => {
-      const sc = document.createElement('canvas');
-      sc.width = SPRITE_SIZE;
-      sc.height = SPRITE_SIZE;
-      const sctx = sc.getContext('2d');
-      sctx.textAlign = 'center';
-      sctx.textBaseline = 'middle';
-      sctx.font = 'bold 30px "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
+  const theme = {
+    tier: [
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+      new Float32Array(3),
+    ],
+    halo: new Float32Array(3),
+    voidC: new Float32Array(3),
+    voidM: new Float32Array(3),
+    voidE: new Float32Array(3),
+    tierHex: ['#2e044e', '#8b28e0', '#c084fc', '#f5d0fe', '#f43f94'],
+    haloHex: '#a855f7',
+  };
 
-      if (idx < KATAKANA_MIRROR_COUNT) {
-        sctx.translate(SPRITE_SIZE, 0);
-        sctx.scale(-1, 1);
+  function hexToRgb01(hex, out) {
+    const clean = (hex || '#c084fc').replace(/^#/, '');
+    const v = parseInt(clean.length === 3
+      ? clean[0]+clean[0]+clean[1]+clean[1]+clean[2]+clean[2]
+      : clean.slice(0, 6), 16);
+    if (Number.isNaN(v)) { out[0] = 0.75; out[1] = 0.52; out[2] = 0.99; return; }
+    out[0] = ((v >> 16) & 255) / 255;
+    out[1] = ((v >> 8) & 255) / 255;
+    out[2] = (v & 255) / 255;
+  }
+
+  function rgb01ToHex(c) {
+    const r = Math.max(0, Math.min(255, Math.round(c[0] * 255)));
+    const g = Math.max(0, Math.min(255, Math.round(c[1] * 255)));
+    const b = Math.max(0, Math.min(255, Math.round(c[2] * 255)));
+    return '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1);
+  }
+
+  function applyTheme() {
+    const p = THEME_PRESETS[cfg.themePreset] || { primary: cfg.customHex, glitch: '#f43f94' };
+    const baseHex = (cfg.themePreset === 5) ? cfg.customHex : p.primary;
+    hexToRgb01(baseHex, theme.tier[2]);
+    if (cfg.themePreset === 5) {
+      /* Complementary vivid glitch highlight */
+      theme.tier[4][0] = Math.min(1, theme.tier[2][2] * 0.85 + 0.25);
+      theme.tier[4][1] = Math.min(1, theme.tier[2][0] * 0.35 + 0.15);
+      theme.tier[4][2] = Math.min(1, theme.tier[2][1] * 0.75 + 0.30);
+    } else {
+      hexToRgb01(p.glitch, theme.tier[4]);
+    }
+    for (let c = 0; c < 3; c++) {
+      const m = theme.tier[2][c];
+      theme.tier[0][c] = m * 0.24;
+      theme.tier[1][c] = m * 0.68;
+      theme.tier[3][c] = Math.min(1, m * 0.42 + 0.58);
+      theme.halo[c]    = m * 0.88;
+      theme.voidC[c]   = m * 0.14;
+      theme.voidM[c]   = m * 0.06;
+      theme.voidE[c]   = m * 0.02;
+    }
+    for (let t = 0; t < 5; t++) theme.tierHex[t] = rgb01ToHex(theme.tier[t]);
+    theme.haloHex = rgb01ToHex(theme.halo);
+    if (gl && atlasTex) rebuildGlyphAtlas();
+    rebootUiStageCached = -1;
+    whisper.dirty = true;
+  }
+
+  /* ---- Deterministic Math & Fast Hash Helpers ---- */
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function smoothstep(x) {
+    const c = x <= 0 ? 0 : (x >= 1 ? 1 : x);
+    return c * c * (3 - 2 * c);
+  }
+  function hash32(x) {
+    x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+    x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+    return (x ^ (x >>> 16)) >>> 0;
+  }
+  let rngState = (Date.now() ^ 0x9e3779b9) >>> 0;
+  if (rngState === 0) rngState = 0x12345678;
+  function rand01() {
+    rngState = (rngState + 0x6d2b79f5) | 0;
+    let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  function randInt(n) { return (rand01() * n) | 0; }
+
+  /* ---- Fallback Canvas2D only if WebGL2 is completely unavailable ---- */
+  if (!gl) {
+    const ctx = canvas.getContext('2d', { alpha: false });
+    let w = 0, h = 0, cols = 0;
+    const drops = new Float32Array(256);
+    function r2d() {
+      w = canvas.width = Math.min(1920, window.innerWidth);
+      h = canvas.height = Math.min(1080, window.innerHeight);
+      cols = Math.min(256, Math.floor(w / 18));
+      for (let i = 0; i < cols; i++) drops[i] = Math.random() * (h / 18);
+    }
+    r2d();
+    window.addEventListener('resize', r2d);
+    let last2 = 0;
+    function loop2d(now) {
+      requestAnimationFrame(loop2d);
+      if (cfg.paused || document.hidden) return;
+      if (now - last2 < 33) return;
+      last2 = now;
+      ctx.fillStyle = 'rgba(6,1,12,0.16)';
+      ctx.fillRect(0, 0, w, h);
+      ctx.font = 'bold 16px monospace';
+      for (let i = 0; i < cols; i++) {
+        const ch = GLYPHS[(Math.random() * NUM_GLYPHS) | 0];
+        ctx.fillStyle = '#c084fc';
+        ctx.fillText(ch, i * 18, drops[i] * 18);
+        drops[i] += 0.7;
+        if (drops[i] * 18 > h && Math.random() > 0.96) drops[i] = 0;
       }
-      if (tier >= 2) {
-        sctx.shadowColor = tier === 4 ? 'rgba(244,63,148,0.85)' : 'rgba(168,85,247,0.85)';
-        sctx.shadowBlur = tier === 3 ? 10 : 6;
+    }
+    requestAnimationFrame(loop2d);
+    return;
+  }
+
+  /* ---- World Constants (matched directly to native Linux engine) ---- */
+  const SPRITE_SIZE = 44;
+  const ATLAS_PAD = 4;
+  const ATLAS_CELL = SPRITE_SIZE + 2 * ATLAS_PAD; /* 52 */
+  const ATLAS_COLS = 16;
+  const ATLAS_ROWS = 24;
+  const ATLAS_W = ATLAS_COLS * ATLAS_CELL; /* 832 */
+  const ATLAS_H = ATLAS_ROWS * ATLAS_CELL; /* 1248 */
+
+  const MAX_SPRITES = 28672;
+  const DEPTH_BUCKETS = 256;
+  const NUM_STREAMS = 120;
+  const TAIL_LEN = 14;
+  const WORLD_X = 4.2, WORLD_Y = 2.6;
+  const Z_NEAR = 0.28, Z_FAR = 9.5, Z_CITY_FAR = 36.0, Z_SPAWN_AHEAD = 46.0;
+  const ABYSS_Y = 7.8;
+
+  const MAX_BLDGS = 36;
+  const NUM_TRAFFIC = 20;
+  const MAX_CLOUD_BANKS = 6;
+  const PUFFS_PER_BANK = 12;
+  const MAX_CLOUD_PUFFS = MAX_CLOUD_BANKS * PUFFS_PER_BANK;
+
+  /* Hard Reboot Phase Timestamps (including full 30.0s 3D glyph reassembly!) */
+  const RB_IDLE = 0, RB_FAULT = 1, RB_DIVE = 2, RB_WORMHOLE = 3, RB_COLLAPSE = 4, RB_BIOS = 5, RB_EMERGE = 6;
+  const T_FAULT = 1.35, T_DIVE = 3.20, T_WORMHOLE = 6.90, T_COLLAPSE = 8.05, T_BIOS = 9.85, T_END = 39.85;
+
+  /* ---- Pre-Allocated Zero-GC Buffers (NEVER allocated per frame!) ---- */
+  const sprRaw     = new Float32Array(MAX_SPRITES * 8); /* sx, sy, px, alpha, u0, v0, camZ, pad */
+  const sprSorted  = new Float32Array(MAX_SPRITES * 8);
+  const bucketCnt  = new Int32Array(DEPTH_BUCKETS);
+  const bucketOff  = new Int32Array(DEPTH_BUCKETS);
+  const cloudRaw   = new Float32Array(MAX_CLOUD_PUFFS * 8); /* sx, sy, r, alpha, camZ, seed, tint, pad */
+  let sprCount = 0, depthSplitFar = 0, depthSplitNear = 0, cloudCount = 0;
+
+  /* Precomputed UV table for all 5 tiers x NUM_GLYPHS */
+  const UV_U0 = new Float32Array(5 * NUM_GLYPHS);
+  const UV_V0 = new Float32Array(5 * NUM_GLYPHS);
+  const UV_SPAN_X = SPRITE_SIZE / ATLAS_W;
+  const UV_SPAN_Y = SPRITE_SIZE / ATLAS_H;
+  for (let tier = 0; tier < 5; tier++) {
+    for (let g = 0; g < NUM_GLYPHS; g++) {
+      const slot = tier * NUM_GLYPHS + g;
+      UV_U0[slot] = ((slot % ATLAS_COLS) * ATLAS_CELL + ATLAS_PAD) / ATLAS_W;
+      UV_V0[slot] = (((slot / ATLAS_COLS) | 0) * ATLAS_CELL + ATLAS_PAD) / ATLAS_H;
+    }
+  }
+
+  /* ---- WebGL2 Shaders (1:1 parity with native Linux EGL/GLES3 engine!) ---- */
+  const VS_FULL = `#version 300 es
+  void main() {
+    vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+    gl_Position = vec4(p, 0.0, 1.0);
+  }`;
+
+  const FS_BG = `#version 300 es
+  precision highp float;
+  uniform vec2 u_res;
+  uniform vec3 u_void_c, u_void_m, u_void_e, u_halo, u_primary, u_bright, u_glitch;
+  uniform float u_time, u_yaw, u_pitch;
+  uniform vec2 u_roll;
+  uniform float u_wormhole, u_wh_spin;
+  uniform vec2 u_wh_center;
+  out vec4 fragColor;
+  float h21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.5);
+    return fract(p.x * p.y);
+  }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x),
+               mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+  float fbm3(vec2 p) {
+    return 0.54 * vnoise(p) + 0.30 * vnoise(p * 2.04 + 5.7) + 0.16 * vnoise(p * 4.11 + 11.3);
+  }
+  float star_layer(vec2 uv, float scale, float density, float t) {
+    vec2 gv = fract(uv * scale) - 0.5;
+    vec2 id = floor(uv * scale);
+    float rnd = h21(id);
+    if (rnd < density) return 0.0;
+    vec2 off = vec2(h21(id + 13.1), h21(id + 29.7)) - 0.5;
+    float d = length(gv - off * 0.72);
+    float star = smoothstep(0.11, 0.012, d);
+    float tw = 0.55 + 0.45 * sin(t * (1.5 + rnd * 3.5) + rnd * 40.0);
+    return star * tw * ((rnd - density) / (1.0 - density));
+  }
+  void main() {
+    vec2 p = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
+    vec2 rel = p - u_res * 0.5;
+    vec2 unrolled = vec2(rel.x * u_roll.x + rel.y * u_roll.y,
+                        -rel.x * u_roll.y + rel.y * u_roll.x);
+    vec2 sky = unrolled / max(u_res.y, 1.0);
+    sky.x -= u_yaw * 0.65;
+    sky.y -= u_pitch * 0.55;
+    float sy = clamp(sky.y + 0.5, 0.0, 1.0);
+    vec3 col = (sy < 0.55)
+      ? mix(u_void_e * 0.85, u_void_c * 1.15, smoothstep(0.0, 0.55, sy))
+      : mix(u_void_c * 1.15, u_void_e * 0.65, smoothstep(0.55, 1.0, sy));
+    float upper_mask = smoothstep(0.68, 0.05, sy);
+    vec2 n_uv = vec2(sky.x * 2.1 + u_time * 0.018, sky.y * 2.8 - u_time * 0.008);
+    float neb1 = fbm3(n_uv);
+    float neb2 = fbm3(n_uv * 1.7 + vec2(neb1 * 1.35, -u_time * 0.014));
+    float aurora_band = exp(-pow((sy - (0.24 + 0.09 * sin(sky.x * 2.8 + u_time * 0.14) + 0.06 * neb1)) / 0.14, 2.0));
+    float aurora = aurora_band * smoothstep(0.28, 0.82, neb2);
+    vec3 aur_col = mix(u_halo, mix(u_primary, u_glitch, smoothstep(0.45, 0.85, neb1) * 0.55), 0.60);
+    col += aur_col * (aurora * 0.34 * upper_mask);
+    col += u_bright * (pow(aurora, 2.4) * 0.22 * upper_mask);
+    col += u_void_c * (neb1 * 0.38 * upper_mask);
+    float star_mask = smoothstep(0.66, 0.10, sy) * (1.0 - aurora * 0.25);
+    float s1 = star_layer(sky, 22.0, 0.915, u_time);
+    float s2 = star_layer(sky + vec2(3.7, 1.9), 42.0, 0.940, u_time * 1.3);
+    col += mix(u_bright, u_primary, 0.22) * (s1 * 1.05 * star_mask);
+    col += mix(u_bright, u_glitch, 0.18)  * (s2 * 0.80 * star_mask);
+    float hd = sy - 0.66;
+    col += u_halo * (exp(-(hd * hd) / 0.042) * 0.20);
+    col = mix(col, u_void_e * 0.60, smoothstep(0.68, 1.0, sy) * 0.55);
+    if (u_wormhole > 0.005) {
+      vec2 vp = (p - (u_res * 0.5 + u_wh_center * u_res.y)) / max(u_res.y, 1.0);
+      float r = length(vp);
+      float ang = atan(vp.y, vp.x);
+      float logr = log(r + 0.032);
+      vec2 puv = vec2(ang * 1.2732 + logr * 1.9 - u_wh_spin * 0.65, logr * 2.8 - u_time * 3.8);
+      float wf1 = fbm3(puv);
+      float wf2 = fbm3(puv * 1.85 + vec2(wf1 * 1.2, -u_time * 2.4));
+      float spiral = 0.5 + 0.5 * sin(ang * 4.0 + logr * 9.0 + wf1 * 2.4 - u_wh_spin * 2.0 - u_time * 4.5);
+      float rings  = 0.5 + 0.5 * sin(logr * 18.0 - u_time * 13.0);
+      float rays   = pow(vnoise(vec2(ang * 14.0 + u_wh_spin, logr * 1.6 - u_time * 8.5)), 2.6);
+      float wall   = smoothstep(0.02, 0.42, r) * (1.0 - smoothstep(0.55, 1.15, r));
+      float core   = exp(-r * 6.5);
+      vec3 wcol = u_void_e * 0.45;
+      wcol += u_halo * (wall * (0.38 * spiral + 0.34 * wf2 + 0.18 * rings));
+      wcol += u_primary * (wall * spiral * (0.42 * wf2 + 0.25 * rings));
+      wcol += u_glitch * (wall * rays * 0.45);
+      wcol += mix(u_bright, vec3(1.0), 0.35) * (core * 1.25);
+      col = mix(col, wcol, u_wormhole);
+    }
+    if (mod(floor(p.y), 3.0) < 0.5) col *= 0.84;
+    fragColor = vec4(col, 1.0);
+  }`;
+
+  const VS_SPRITE = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec4 a_pos_sz_a;
+  layout(location = 1) in vec4 a_uv_z;
+  uniform vec2 u_res, u_uv_span;
+  out vec2 v_uv;
+  out float v_alpha;
+  void main() {
+    vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+    vec2 px = a_pos_sz_a.xy + (c - 0.5) * a_pos_sz_a.z;
+    vec2 ndc = vec2((px.x / u_res.x) * 2.0 - 1.0, 1.0 - (px.y / u_res.y) * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_uv = a_uv_z.xy + c * u_uv_span;
+    v_alpha = a_pos_sz_a.w;
+  }`;
+
+  const FS_SPRITE = `#version 300 es
+  precision mediump float;
+  uniform sampler2D u_tex;
+  in vec2 v_uv;
+  in float v_alpha;
+  out vec4 fragColor;
+  void main() {
+    vec4 tex = texture(u_tex, v_uv);
+    if (tex.a < 0.01) discard;
+    fragColor = tex * v_alpha;
+  }`;
+
+  const VS_CLOUD = `#version 300 es
+  precision highp float;
+  layout(location = 0) in vec4 a_pos_r_a;
+  layout(location = 1) in vec4 a_meta;
+  uniform vec2 u_res;
+  out vec2 v_local;
+  out float v_alpha, v_seed, v_tint;
+  void main() {
+    vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+    vec2 local = c * 2.0 - 1.0;
+    vec2 px = a_pos_r_a.xy + local * a_pos_r_a.z;
+    vec2 ndc = vec2((px.x / u_res.x) * 2.0 - 1.0, 1.0 - (px.y / u_res.y) * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_local = local;
+    v_alpha = a_pos_r_a.w;
+    v_seed  = a_meta.y;
+    v_tint  = a_meta.z;
+  }`;
+
+  const FS_CLOUD = `#version 300 es
+  precision highp float;
+  uniform float u_time;
+  uniform vec3 u_c_top, u_c_mid, u_c_bot, u_c_glitch;
+  in vec2 v_local;
+  in float v_alpha, v_seed, v_tint;
+  out vec4 fragColor;
+  float h21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+  float vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), u.x),
+               mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), u.x), u.y);
+  }
+  void main() {
+    vec2 q = vec2(v_local.x * 0.90, v_local.y * 1.15);
+    float r = length(q);
+    if (r >= 1.0) discard;
+    vec2 uv = q * 2.5 + vec2(v_seed, v_seed * 0.73) + vec2(u_time * 0.08, -u_time * 0.03);
+    float fbm = 0.54 * vnoise(uv) + 0.30 * vnoise(uv * 2.05 + 7.1) + 0.16 * vnoise(uv * 4.1 + 13.7);
+    float radial = 1.0 - smoothstep(0.08, 0.96, r);
+    float rim_cut = 1.0 - smoothstep(0.58, 0.98, r);
+    float dens = clamp(radial * (0.38 + 0.96 * smoothstep(0.18, 0.88, fbm)) * rim_cut, 0.0, 1.0);
+    float gy = clamp(v_local.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 top_col = mix(u_c_top, u_c_glitch, 0.16 + v_tint * 0.36);
+    vec3 col = (gy < 0.42) ? mix(top_col, u_c_mid, gy / 0.42) : mix(u_c_mid, u_c_bot, (gy - 0.42) / 0.58);
+    col *= (0.72 + 0.52 * fbm);
+    float a = dens * v_alpha;
+    fragColor = vec4(col * a, a);
+  }`;
+
+  const VS_QUAD = `#version 300 es
+  precision highp float;
+  uniform vec2 u_res;
+  uniform vec4 u_rect;
+  uniform vec2 u_uv_max;
+  out vec2 v_uv;
+  void main() {
+    vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+    vec2 px = u_rect.xy + c * u_rect.zw;
+    vec2 ndc = vec2((px.x / u_res.x) * 2.0 - 1.0, 1.0 - (px.y / u_res.y) * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_uv = c * u_uv_max;
+  }`;
+
+  const FS_QUAD = `#version 300 es
+  precision mediump float;
+  uniform sampler2D u_tex;
+  uniform float u_alpha;
+  in vec2 v_uv;
+  out vec4 fragColor;
+  void main() {
+    fragColor = texture(u_tex, v_uv) * u_alpha;
+  }`;
+
+  const FS_POST = `#version 300 es
+  precision highp float;
+  uniform vec2 u_res;
+  uniform vec3 u_void_e, u_tier4, u_tier3, u_halo, u_primary;
+  uniform float u_glitch, u_blackout, u_slice_y, u_slice_h, u_tide_alpha, u_vig_alpha;
+  uniform float u_cloud_veil, u_cloud_tint, u_time, u_crash, u_crt_collapse, u_flash, u_blackout_full;
+  out vec4 fragColor;
+  float h11(float n) { return fract(sin(n * 127.1 + 311.7) * 43758.5453123); }
+  vec4 over_s(vec4 dst, vec3 col, float a) { return vec4(col * a, a) + dst * (1.0 - a); }
+  void main() {
+    vec2 p = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y);
+    vec4 acc = vec4(0.0);
+    if (u_cloud_veil > 0.005) {
+      float gy = p.y / max(u_res.y, 1.0);
+      vec3 c_top = mix(u_tier3, u_tier4, u_cloud_tint * 0.28);
+      vec3 c_veil = mix(c_top, mix(u_halo, u_primary, 0.5), gy);
+      float rad_soft = 0.72 + 0.28 * (1.0 - length((p - u_res * 0.5) / u_res));
+      acc = over_s(acc, c_veil, u_cloud_veil * rad_soft * 0.75);
+    }
+    if (u_glitch > 0.5) {
+      if (u_blackout > 0.5) acc = over_s(acc, u_void_e, 0.55);
+      if (p.y >= u_slice_y && p.y < u_slice_y + 3.0) acc = over_s(acc, u_tier4, 0.16);
+      float y2 = u_slice_y + u_slice_h;
+      if (p.y >= y2 && p.y < y2 + 2.0) acc = over_s(acc, u_tier3, 0.12);
+    }
+    if (u_crash > 0.04) {
+      float band = floor(p.y / 14.0);
+      float tk = floor(u_time * 24.0);
+      float rnd = h11(band * 19.3 + tk * 73.1);
+      if (rnd > 1.0 - u_crash * 0.24) {
+        acc = over_s(acc, (fract(rnd * 17.0) < 0.35) ? u_tier3 : u_tier4, u_crash * 0.28);
       }
-      sctx.fillStyle = TIER_COLORS[tier];
-      sctx.fillText(ch, SPRITE_SIZE / 2, SPRITE_SIZE / 2 + 1);
-      return sc;
-    })
-  );
+      float npx = h11(floor(p.x * 0.25) + floor(p.y * 0.5) * 131.0 + tk * 29.0);
+      if (npx > 1.0 - u_crash * 0.09) acc = over_s(acc, u_tier3, u_crash * 0.22);
+    }
+    if (u_tide_alpha > 0.004) acc = over_s(acc, u_tier4, u_tide_alpha);
+    if (u_flash > 0.005) acc = over_s(acc, mix(u_tier3, vec3(1.0), 0.45), u_flash);
+    if (u_crt_collapse > 0.005) {
+      vec2 n = (p - u_res * 0.5) / max(u_res, vec2(1.0));
+      float c = u_crt_collapse;
+      float open_h = (c < 0.65) ? (0.5 * (1.0 - smoothstep(0.0, 1.0, c / 0.65))) : 0.0025;
+      float open_w = (c < 0.65) ? 0.5 : (0.5 * (1.0 - smoothstep(0.0, 1.0, (c - 0.65) / 0.35)));
+      float shut = clamp(max(smoothstep(open_h, open_h + 0.012, abs(n.y)),
+                             smoothstep(open_w, open_w + 0.016, abs(n.x))), 0.0, 1.0);
+      acc = over_s(acc, vec3(0.0), shut);
+      float beam_y = exp(-pow(n.y / max(open_h * 0.6 + 0.0035, 0.0035), 2.0));
+      float beam_x = 1.0 - smoothstep(open_w * 0.85, open_w + 0.03, abs(n.x));
+      float spark_fade = (c < 0.90) ? 1.0 : (1.0 - (c - 0.90) / 0.10);
+      float beam = beam_y * beam_x * spark_fade * (0.45 + 0.55 * smoothstep(0.20, 0.75, c));
+      if (beam > 0.005) acc = over_s(acc, mix(u_tier3, vec3(1.0), 0.55), clamp(beam, 0.0, 1.0));
+    }
+    if (u_blackout_full > 0.005) {
+      float scan = (mod(floor(p.y), 3.0) < 0.5) ? 1.0 : 0.96;
+      acc = over_s(acc, vec3(0.0), clamp(u_blackout_full * scan, 0.0, 1.0));
+    }
+    float d = length(p - u_res * 0.5);
+    float rad = length(u_res);
+    float vt = clamp((d - rad * 0.30) / (rad * 0.32), 0.0, 1.0);
+    float va = vt * 0.85 * u_vig_alpha * (1.0 - u_blackout_full);
+    if (va > 0.001) acc = over_s(acc, vec3(0.0), va);
+    fragColor = acc;
+  }`;
 
-  // Procedural 3D sculpted Matrix character reliefs (Neo, Morpheus, Smith, Trinity)
-  const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-  const gauss = (d, s) => Math.exp(-(d * d) / (2 * s * s));
-  const ellDist = (x, y, cx, cy, rx, ry) => Math.hypot((x - cx) / rx, (y - cy) / ry);
-  const smoothstep = (x) => { const c = clamp(x); return c * c * (3 - 2 * c); };
+  /* ---- WebGL2 Resource Management (clean init + context-loss recovery) ---- */
+  let bgProg, sprProg, clProg, quadProg, postProg;
+  let emptyVao, sprVao, clVao, sprVbo, clVbo;
+  let atlasTex = null, whisperTex = null, rebootTex = null;
+  let uBg = {}, uSpr = {}, uCl = {}, uQuad = {}, uPost = {};
+  let contextLost = false;
 
+  /* Reusable offscreen canvases (allocated ONCE, never leaked!) */
+  const atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = ATLAS_W;
+  atlasCanvas.height = ATLAS_H;
+  const atlasCtx = atlasCanvas.getContext('2d');
+
+  const OVERLAY_W = 1024, OVERLAY_H = 320;
+  const whisperCanvas = document.createElement('canvas');
+  whisperCanvas.width = 640; whisperCanvas.height = 64;
+  const whisperCtx = whisperCanvas.getContext('2d');
+
+  const rebootCanvas = document.createElement('canvas');
+  rebootCanvas.width = OVERLAY_W; rebootCanvas.height = OVERLAY_H;
+  const rebootCtx = rebootCanvas.getContext('2d');
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      console.error('GLSL error:', gl.getShaderInfoLog(sh));
+      gl.deleteShader(sh);
+      return null;
+    }
+    return sh;
+  }
+  function linkProg(vs, fs) {
+    const v = compileShader(gl.VERTEX_SHADER, vs);
+    const f = compileShader(gl.FRAGMENT_SHADER, fs);
+    if (!v || !f) return null;
+    const p = gl.createProgram();
+    gl.attachShader(p, v); gl.attachShader(p, f);
+    gl.linkProgram(p);
+    gl.deleteShader(v); gl.deleteShader(f);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error('Program link error:', gl.getProgramInfoLog(p));
+      gl.deleteProgram(p);
+      return null;
+    }
+    return p;
+  }
+
+  function rebuildGlyphAtlas() {
+    atlasCtx.clearRect(0, 0, ATLAS_W, ATLAS_H);
+    atlasCtx.textAlign = 'center';
+    atlasCtx.textBaseline = 'middle';
+    atlasCtx.font = '700 28px "DejaVu Sans Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
+
+    for (let tier = 0; tier < 5; tier++) {
+      for (let g = 0; g < NUM_GLYPHS; g++) {
+        const slot = tier * NUM_GLYPHS + g;
+        const ox = (slot % ATLAS_COLS) * ATLAS_CELL + ATLAS_PAD;
+        const oy = ((slot / ATLAS_COLS) | 0) * ATLAS_CELL + ATLAS_PAD;
+        atlasCtx.save();
+        atlasCtx.beginPath();
+        atlasCtx.rect(ox, oy, SPRITE_SIZE, SPRITE_SIZE);
+        atlasCtx.clip();
+        atlasCtx.translate(ox + SPRITE_SIZE * 0.5, oy + SPRITE_SIZE * 0.5);
+        if (g < KATAKANA_MIRROR_COUNT) atlasCtx.scale(-1, 1);
+        if (tier >= 2) {
+          atlasCtx.shadowColor = (tier === 4) ? theme.tierHex[4] : theme.haloHex;
+          atlasCtx.shadowBlur = (tier === 3) ? 8 : 5;
+        }
+        atlasCtx.fillStyle = theme.tierHex[tier];
+        atlasCtx.fillText(GLYPHS[g], 0, 1);
+        atlasCtx.restore();
+      }
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  }
+
+  function initGL() {
+    bgProg   = linkProg(VS_FULL, FS_BG);
+    sprProg  = linkProg(VS_SPRITE, FS_SPRITE);
+    clProg   = linkProg(VS_CLOUD, FS_CLOUD);
+    quadProg = linkProg(VS_QUAD, FS_QUAD);
+    postProg = linkProg(VS_FULL, FS_POST);
+
+    const loc = (p, names) => {
+      const m = {};
+      for (const n of names) m[n] = gl.getUniformLocation(p, n);
+      return m;
+    };
+    uBg = loc(bgProg, ['u_res','u_void_c','u_void_m','u_void_e','u_halo','u_primary','u_bright','u_glitch',
+                       'u_time','u_yaw','u_pitch','u_roll','u_wormhole','u_wh_center','u_wh_spin']);
+    uSpr = loc(sprProg, ['u_res','u_uv_span','u_tex']);
+    uCl  = loc(clProg,  ['u_res','u_time','u_c_top','u_c_mid','u_c_bot','u_c_glitch']);
+    uQuad = loc(quadProg, ['u_res','u_rect','u_uv_max','u_alpha','u_tex']);
+    uPost = loc(postProg, ['u_res','u_void_e','u_tier4','u_tier3','u_halo','u_primary','u_glitch','u_blackout',
+                           'u_slice_y','u_slice_h','u_tide_alpha','u_vig_alpha','u_cloud_veil','u_cloud_tint',
+                           'u_time','u_crash','u_crt_collapse','u_flash','u_blackout_full']);
+
+    emptyVao = gl.createVertexArray();
+
+    /* Pre-allocated fixed GPU VBOs — updated strictly via bufferSubData (zero allocation churn!) */
+    sprVao = gl.createVertexArray();
+    sprVbo = gl.createBuffer();
+    gl.bindVertexArray(sprVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, sprVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_SPRITES * 32, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0);
+    gl.vertexAttribDivisor(0, 1);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
+    gl.vertexAttribDivisor(1, 1);
+
+    clVao = gl.createVertexArray();
+    clVbo = gl.createBuffer();
+    gl.bindVertexArray(clVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, clVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_CLOUD_PUFFS * 32, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0);
+    gl.vertexAttribDivisor(0, 1);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16);
+    gl.vertexAttribDivisor(1, 1);
+    gl.bindVertexArray(null);
+
+    atlasTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    whisperTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, whisperTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, whisperCanvas.width, whisperCanvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    rebootTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, rebootTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, rebootCanvas.width, rebootCanvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    applyTheme();
+  }
+
+  /* ---- Procedural 3D Sculpted Matrix Faces (Neo, Morpheus, Smith, Trinity) ---- */
   function buildFace(kind) {
     const pts = [];
-    const cols = 29, rows = 33;
-    const [headRx, headRy, headCy] =
-      kind === 'morpheus' ? [0.56, 0.72, -0.05] :
-      kind === 'trinity'  ? [0.47, 0.68, -0.06] :
-      kind === 'smith'    ? [0.50, 0.70, -0.05] :
-                            [0.49, 0.70, -0.06];
-
+    const cols = 27, rows = 31;
+    const headRx = kind === 'morpheus' ? 0.56 : (kind === 'trinity' ? 0.47 : (kind === 'smith' ? 0.50 : 0.49));
+    const headRy = kind === 'morpheus' ? 0.72 : (kind === 'trinity' ? 0.68 : 0.70);
+    const headCy = (kind === 'morpheus' || kind === 'smith') ? -0.05 : -0.06;
+    const gauss = (d, s) => Math.exp(-(d * d) / (2 * s * s));
+    const ed = (x, y, cx, cy, rx, ry) => Math.hypot((x - cx) / rx, (y - cy) / ry);
     for (let r = 0; r < rows; r++) {
       const y = -1.05 + (2.15 * r) / (rows - 1);
       for (let c = 0; c < cols; c++) {
         const x = -0.95 + (1.90 * c) / (cols - 1);
-        const jawTaper = 1.0 - 0.24 * clamp((y - 0.12) / 0.60);
-        const hd = ellDist(x, y, 0, headCy, headRx * jawTaper, headRy);
-
+        const jt = 1.0 - 0.24 * clamp((y - 0.12) / 0.60, 0, 1);
+        const hd = ed(x, y, 0, headCy, headRx * jt, headRy);
         let bright = 0, z = 0;
-        const inFace = hd < 1.0;
-
-        if (inFace) {
+        if (hd < 1.0) {
           z = Math.sqrt(Math.max(0, 1 - hd * hd)) * 0.48;
           bright = 0.28 + 0.35 * (1 - hd);
           if (hd > 0.80) bright += 0.30 * (1 - Math.abs(hd - 0.90) / 0.12);
-
-          for (const side of [-1, 1]) {
-            const cd = ellDist(x, y, side * 0.27, 0.12, 0.14, 0.10);
+          for (let s = -1; s <= 1; s += 2) {
+            const cd = ed(x, y, s * 0.27, 0.12, 0.14, 0.10);
             if (cd < 1) { bright += 0.32 * (1 - cd); z += 0.08 * (1 - cd); }
-          }
-          const nd = ellDist(x, y, 0, 0.08, 0.075, 0.22);
-          if (nd < 1) { bright += 0.42 * (1 - nd); z += 0.18 * (1 - nd); }
-
-          if (y > -0.26 && y < -0.14 && Math.abs(x) < 0.38) {
-            const g = gauss(y + 0.20, 0.04);
-            bright += 0.25 * g; z += 0.07 * g;
-          }
-          const md = ellDist(x, y, 0, 0.36, 0.17, 0.045);
-          if (md < 1) { bright += 0.38 * (1 - md); z += 0.06 * (1 - md); }
-
-          for (const side of [-1, 1]) {
-            const [gx, gy, grx, gry] =
-              kind === 'morpheus' ? [side * 0.20, -0.09, 0.155, 0.13] :
-              kind === 'smith'    ? [side * 0.21, -0.09, 0.18, 0.095] :
-              kind === 'trinity'  ? [side * 0.20, -0.09, 0.18, 0.08] :
-                                    [side * 0.20, -0.09, 0.17, 0.09];
-            const gd = kind === 'smith'
-              ? Math.max(Math.abs(x - gx) / grx, Math.abs(y - gy) / gry)
-              : ellDist(x, y, gx, gy, grx, gry);
+            const grx = kind === 'morpheus' ? 0.155 : (kind === 'smith' || kind === 'trinity' ? 0.18 : 0.17);
+            const gry = kind === 'morpheus' ? 0.13 : (kind === 'smith' ? 0.095 : (kind === 'trinity' ? 0.08 : 0.09));
+            const gx = s * (kind === 'smith' ? 0.21 : 0.20), gy = -0.09;
+            const gd = kind === 'smith' ? Math.max(Math.abs(x - gx) / grx, Math.abs(y - gy) / gry) : ed(x, y, gx, gy, grx, gry);
             if (gd < 1.15) {
               z += 0.14;
-              if (gd < 0.82) {
-                const glint = gauss((x - gx) - (y - gy) * 1.1 + 0.04, 0.032);
-                bright = 0.05 + 0.95 * glint;
-              } else {
-                bright = 0.95;
-              }
+              bright = gd < 0.82 ? (0.05 + 0.95 * gauss((x - gx) - (y - gy) * 1.1 + 0.04, 0.032)) : 0.95;
             }
           }
-          if (Math.abs(x) < 0.06 && Math.abs(y + 0.10) < 0.035) {
-            bright = Math.max(bright, 0.90); z += 0.16;
-          }
-          if (kind === 'morpheus') {
-            const dome = ellDist(x, y, -0.10, -0.52, 0.20, 0.14);
-            if (dome < 1) bright += 0.45 * (1 - dome);
-          } else if (kind === 'neo' && y < -0.34) {
-            bright = Math.max(bright, 0.58);
-          } else if (kind === 'smith' && y < -0.32) {
-            bright = Math.max(bright, 0.62 - 0.35 * gauss(x + 0.18, 0.04));
-          } else if (kind === 'trinity' && y < -0.28) {
-            bright = Math.max(bright, 0.68);
-          }
+          const nd = ed(x, y, 0, 0.08, 0.075, 0.22);
+          if (nd < 1) { bright += 0.42 * (1 - nd); z += 0.18 * (1 - nd); }
+          const md = ed(x, y, 0, 0.36, 0.17, 0.045);
+          if (md < 1) { bright += 0.38 * (1 - md); z += 0.06 * (1 - md); }
         }
-
-        if (y > 0.54) {
-          const sh = ellDist(x, y, 0, 1.15, 0.95, 0.62);
-          if (sh < 1) {
-            if (!inFace) { z = 0.14 * (1 - sh); bright = Math.max(bright, 0.32 * (1 - sh * 0.5)); }
-            if (kind === 'smith') {
-              if (Math.abs(x) < 0.075 && y > 0.64) { bright = 0.85; z = 0.24; }
-            } else if (Math.abs(Math.abs(x) - (0.22 + (y - 0.54) * 0.35)) < 0.07) {
-              bright = Math.max(bright, 0.78); z = Math.max(z, 0.24);
-            }
-          }
-        }
-
-        if (bright >= 0.34) {
-          const tier = bright >= 0.78 ? 3 : (bright >= 0.52 ? 2 : 1);
-          pts.push({ x, y, z, tier });
+        if (bright >= 0.36) {
+          pts.push({ x, y, z, tier: bright >= 0.78 ? 3 : (bright >= 0.52 ? 2 : 1) });
         }
       }
     }
     return pts;
   }
-
   const MATRIX_FACES = ['neo', 'morpheus', 'smith', 'trinity'].map(buildFace);
+  const MAX_FACE_PTS = Math.max(...MATRIX_FACES.map(f => f.length));
+  /* Pre-allocated face particle pool (zero GC!) */
+  const faceParts = Array.from({ length: MAX_FACE_PTS }, () => ({
+    sx: 0, sy: 0, sz: 0, fallV: 1, glyph: 0, mutTimer: 0
+  }));
 
-  // Cached abyssal purple CRT background
-  let bgCache = null;
-  function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(window.innerWidth * dpr);
-    canvas.height = Math.floor(window.innerHeight * dpr);
+  /* ---- 3D Megacity, Clouds, Rain, Face, Whisper & Hard Reboot Scene State ---- */
+  function streetCenterX(az) {
+    return Math.sin(az * 0.135) * 3.1 + Math.sin(az * 0.058 + 1.15) * 2.3 + Math.cos(az * 0.215 - 0.6) * 0.85;
+  }
+  function flightAltY(az) {
+    return 0.15 + Math.sin(az * 0.082) * 0.72 + Math.cos(az * 0.043 + 0.7) * 0.35;
+  }
 
-    bgCache = document.createElement('canvas');
-    bgCache.width = canvas.width;
-    bgCache.height = canvas.height;
-    const bctx = bgCache.getContext('2d');
-    const grad = bctx.createRadialGradient(
-      canvas.width * 0.5, canvas.height * 0.5, 16,
-      canvas.width * 0.5, canvas.height * 0.5, canvas.width * 0.68
-    );
-    grad.addColorStop(0, '#140426');
-    grad.addColorStop(0.55, '#080210');
-    grad.addColorStop(1, '#030007');
-    bctx.fillStyle = grad;
-    bctx.fillRect(0, 0, canvas.width, canvas.height);
+  const bldgs = Array.from({ length: MAX_BLDGS }, () => ({
+    wx: 0, wz: 0, halfW: 1, halfD: 1, yTop: -2, yBot: ABYSS_Y,
+    hasSb: false, sbTop: -3, sbHw: 0.6, sbHd: 0.6,
+    hasHolo: false, holoSide: 1, holoY0: -1, holoY1: 1, holoTier: 3,
+    hasSpire: false, spireH: 1, beaconTier: 3, beaconPhase: 0,
+    style: 0, seed: 1, camZ: 10
+  }));
+  const traffic = Array.from({ length: NUM_TRAFFIC }, () => ({
+    wx: 0, wy: 0, wz: 0, vx: 0, vz: 0, len: 6, tier: 3, seed: 1
+  }));
+  const cloudBanks = Array.from({ length: MAX_CLOUD_BANKS }, () => ({ wzCenter: 0 }));
+  const cloudPuffs = Array.from({ length: MAX_CLOUD_PUFFS }, () => ({
+    wx: 0, wy: 0, wz: 0, radius: 3, driftX: 0, driftY: 0, alpha: 0.2, seed: 0, tint: 0.5, camZ: 10
+  }));
+  const streams = Array.from({ length: NUM_STREAMS }, () => ({
+    x: 0, y: 0, z: 4, fallSpeed: 0.8, spacing: 0.13, mutTimer: 0, camZ: 4,
+    glyphs: new Uint8Array(TAIL_LEN)
+  }));
 
-    bctx.fillStyle = 'rgba(0,0,0,0.22)';
-    for (let y = 0; y < canvas.height; y += 3) {
-      bctx.fillRect(0, y, canvas.width, 1);
+  const face = { active: false, subliminal: false, lunge: false, idx: 0, lastIdx: -1, timer: 5, ax: 0, ay: 0, az: 2.45 };
+  const whisper = { active: false, idx: 0, text: '', rendered: '', timer: 8, dur: 2, nx: 0.25, ny: 0.4, corruptTimer: 0, dirty: false, w: 0, h: 0 };
+  const glitch = { timer: 3.2, activeTime: 0, sliceY: 0, sliceH: 80, shearX: 0, blackout: false, tideTimer: 35, tideTime: 0 };
+  const reboot = {
+    active: false, epoch: 0, phase: RB_IDLE, t: 0,
+    nextTimer: cfg.rebootNow ? 0.0 : (cfg.rebootMinSec + rand01() * (cfg.rebootMaxSec - cfg.rebootMinSec)),
+    faultCode: 0xA4D2, spinDir: 1, reseededEpoch: 0,
+    scrollAcc: 0, diveDropY: 0,
+  };
+  let rebootUiStageCached = -1, rebootUiEpochCached = 0, rebootUiW = 0, rebootUiH = 0;
+
+  let elapsed = 0, camDist = 0, nextBlockZ = 2.8, nextCloudZ = 9.0, blockCounter = 0;
+  let smoothYaw = 0, smoothPitch = 0, smoothRoll = 0, heartPhase = 0;
+
+  function initBuilding(b, az, side, outer) {
+    const cx = streetCenterX(az);
+    b.wz = az;
+    b.yBot = ABYSS_Y;
+    b.halfW = outer ? (0.95 + rand01() * 1.15) : (0.72 + rand01() * 0.90);
+    b.halfD = outer ? (0.95 + rand01() * 1.05) : (0.72 + rand01() * 0.85);
+    const streetHalf = 2.25 + rand01() * 0.65;
+    const offset = outer ? (streetHalf + 2.7 + rand01() * 2.1 + b.halfW) : (streetHalf + b.halfW);
+    b.wx = cx + side * offset;
+    b.yTop = outer ? (-5.2 - rand01() * 3.8) : (-2.2 - rand01() * 4.5);
+    b.hasSb = rand01() < 0.58;
+    b.sbHw = b.halfW * (0.58 + rand01() * 0.16);
+    b.sbHd = b.halfD * (0.58 + rand01() * 0.16);
+    b.sbTop = b.yTop - (0.7 + rand01() * 1.6);
+    b.hasHolo = !outer && rand01() < 0.34;
+    b.holoSide = -side;
+    b.holoY0 = b.yTop + 0.5 + rand01() * 1.1;
+    b.holoY1 = b.holoY0 + 1.1 + rand01() * 1.2;
+    b.holoTier = rand01() < 0.4 ? 4 : 3;
+    b.hasSpire = rand01() < 0.45;
+    b.spireH = 0.7 + rand01() * 1.7;
+    b.beaconTier = rand01() < 0.35 ? 4 : 3;
+    b.beaconPhase = rand01() * 6.283;
+    b.style = randInt(7);
+    b.seed = (hash32((++blockCounter * 2654435761) ^ ((az * 100) | 0)) | 1) >>> 0;
+  }
+
+  function spawnCityBlock(az, idx) {
+    const outer = ((blockCounter % 5) === 0);
+    initBuilding(bldgs[idx], az, -1, outer);
+    initBuilding(bldgs[idx + 1], az + (rand01() * 0.5 - 0.25), 1, outer);
+  }
+
+  function initTraffic(tr, baseZ) {
+    const wz = baseZ + rand01() * 24.0;
+    const cx = streetCenterX(wz);
+    tr.wx = cx + (rand01() * 2 - 1) * 2.1;
+    tr.wy = -1.2 + rand01() * 4.2;
+    tr.wz = wz;
+    const dir = rand01() < 0.5 ? 1 : -1;
+    tr.vx = (rand01() * 2 - 1) * 0.35;
+    tr.vz = dir * (2.6 + rand01() * 4.2);
+    tr.len = 5 + randInt(5);
+    tr.tier = rand01() < 0.35 ? 4 : 3;
+    tr.seed = hash32((rand01() * 0xffffffff) >>> 0);
+  }
+
+  function spawnCloudBank(bi, wzCenter) {
+    cloudBanks[bi].wzCenter = wzCenter;
+    const cx = streetCenterX(wzCenter);
+    const by = -1.6 + rand01() * 1.9;
+    const side = (rand01() * 2 - 1) * 4.2;
+    const tint = rand01();
+    for (let k = 0; k < PUFFS_PER_BANK; k++) {
+      const p = cloudPuffs[bi * PUFFS_PER_BANK + k];
+      p.wx = cx + side + (rand01() * 2 - 1) * 4.6;
+      p.wy = by + (rand01() * 2 - 1) * 1.4;
+      p.wz = wzCenter + (rand01() * 2 - 1) * 3.4;
+      p.radius = 2.0 + rand01() * 2.8;
+      p.driftX = (rand01() * 2 - 1) * 0.14;
+      p.driftY = (rand01() * 2 - 1) * 0.05;
+      p.alpha = 0.11 + rand01() * 0.13;
+      p.seed = rand01() * 64.0;
+      p.tint = clamp(tint + (rand01() * 2 - 1) * 0.25, 0, 1);
     }
   }
-  resize();
-  window.addEventListener('resize', resize);
 
   function resetStream(s, zMin, zMax) {
-    s.x = (Math.random() * 2 - 1) * WORLD_X;
-    s.y = (Math.random() * 2 - 1) * WORLD_Y - 0.6;
-    s.z = zMin + Math.random() * (zMax - zMin);
-    s.fallSpeed = 0.45 + Math.random() * 0.70;
-    s.spacing = 0.115 + Math.random() * 0.035;
-    s.mutTimer = Math.random() * 0.09;
-    s.glyphs = Array.from({ length: TAIL_LEN }, () => (Math.random() * GLYPHS.length) | 0);
-    s.camZ = s.z;
+    s.x = (rand01() * 2 - 1) * WORLD_X;
+    s.y = (rand01() * 2 - 1) * WORLD_Y - 0.6;
+    s.z = zMin + rand01() * (zMax - zMin);
+    s.fallSpeed = 0.45 + rand01() * 0.72;
+    s.spacing = 0.115 + rand01() * 0.035;
+    s.mutTimer = rand01() * 0.10;
+    for (let k = 0; k < TAIL_LEN; k++) s.glyphs[k] = randInt(NUM_GLYPHS);
   }
 
-  const streams = Array.from({ length: NUM_STREAMS }, () => {
-    const s = {};
-    resetStream(s, Z_NEAR + 0.2, Z_FAR);
-    return s;
-  });
-
-  const face = { active: false, subliminal: false, faceIdx: 0, lastIdx: -1, timer: 3.5, ax: 0, ay: 0, az: 2.35, parts: [] };
-  const whisper = { active: false, idx: 0, timer: 6.0, duration: 2.0, nx: 0.3, ny: 0.4 };
-  const glitch = { timer: 2.8, activeTime: 0, sliceY: 0, sliceH: 80, shearX: 0, blackout: false };
-
-  function startFace(camX, camY, subliminal) {
-    let idx = (Math.random() * MATRIX_FACES.length) | 0;
-    if (idx === face.lastIdx) idx = (idx + 1) % MATRIX_FACES.length;
-    face.active = true;
-    face.subliminal = subliminal;
-    face.faceIdx = idx;
-    face.lastIdx = idx;
-    face.timer = 0;
-    if (subliminal) {
-      const side = Math.random() < 0.5 ? -1 : 1;
-      face.ax = camX + side * (0.65 + Math.random() * 0.45);
-      face.ay = camY + (Math.random() * 2 - 1) * 0.25;
-      face.az = 2.35;
-    } else {
-      face.ax = camX + (Math.random() * 2 - 1) * 0.30;
-      face.ay = camY - 0.05;
-      face.az = 2.35;
+  function initWorld(baseAz) {
+    camDist = baseAz;
+    let bz = baseAz + 2.8;
+    for (let i = 0; i < MAX_BLDGS; i += 2) {
+      spawnCityBlock(bz, i);
+      bz += 1.95 + rand01() * 0.72;
     }
-    const pts = MATRIX_FACES[idx];
-    face.parts = pts.map((pt) => ({
-      sx: pt.x * 1.15 + (Math.random() * 2 - 1) * 1.1,
-      sy: pt.y * 1.15 - 1.2 - Math.random() * 1.6,
-      sz: (Math.random() * 2 - 1) * 1.4,
-      fallV: 0.75 + Math.random() * 0.95,
-      glyph: (Math.random() * GLYPHS.length) | 0,
-      mutTimer: Math.random() * 0.1
-    }));
+    nextBlockZ = bz;
+    for (let i = 0; i < NUM_TRAFFIC; i++) initTraffic(traffic[i], baseAz + 3.0);
+    let cz = baseAz + 9.0;
+    for (let b = 0; b < MAX_CLOUD_BANKS; b++) {
+      spawnCloudBank(b, cz);
+      cz += 11.0 + rand01() * 8.0;
+    }
+    nextCloudZ = cz;
+    for (let i = 0; i < NUM_STREAMS; i++) resetStream(streams[i], Z_NEAR + 0.2, Z_FAR);
+    const camX = streetCenterX(baseAz), camY = flightAltY(baseAz);
+    smoothYaw   = -Math.atan2(streetCenterX(baseAz + 4.8) - camX, 4.8) * 0.82;
+    smoothPitch = -Math.atan2(flightAltY(baseAz + 5.2) - camY, 5.2) * 0.65;
+    smoothRoll  = 0;
+    reboot.diveDropY = 0;
+    reboot.scrollAcc = 0;
+    face.active = false; face.timer = 6 + rand01() * 8;
+    whisper.active = false; whisper.timer = 9 + rand01() * 10;
   }
 
-  function drawSprite(spr, sx, sy, size, alpha) {
-    if (alpha <= 0.02 || size < 3) return;
-    ctx.globalAlpha = alpha;
-    ctx.drawImage(spr, sx - size * 0.5, sy - size * 0.5, size, size);
+  /* ---- Bake Reusable Overlay Textures (Whisper & Crash/BIOS Console) ---- */
+  function bakeWhisperTex() {
+    whisper.dirty = false;
+    const txt = whisper.rendered || whisper.text;
+    whisperCtx.clearRect(0, 0, whisperCanvas.width, whisperCanvas.height);
+    whisperCtx.font = '700 22px "DejaVu Sans Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
+    whisperCtx.textAlign = 'left';
+    whisperCtx.textBaseline = 'top';
+    const m = whisperCtx.measureText(txt);
+    whisper.w = Math.min(whisperCanvas.width, Math.ceil(m.width + 16));
+    whisper.h = 38;
+    whisperCtx.fillStyle = theme.tierHex[4];
+    whisperCtx.globalAlpha = 0.58;
+    whisperCtx.fillText(txt, 5, 5);
+    whisperCtx.fillStyle = theme.tierHex[3];
+    whisperCtx.globalAlpha = 1.0;
+    whisperCtx.fillText(txt, 2, 4);
+    gl.bindTexture(gl.TEXTURE_2D, whisperTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, whisperCanvas);
   }
 
-  let elapsed = 0;
-  let lastTs = performance.now();
+  function bakeRebootUiTex(stage) {
+    if (stage <= 0) return;
+    if (rebootUiStageCached === stage && rebootUiEpochCached === reboot.epoch) return;
+    rebootUiStageCached = stage;
+    rebootUiEpochCached = reboot.epoch;
 
-  function frame(now) {
-    const dt = Math.min(0.08, (now - lastTs) / 1000);
-    lastTs = now;
+    const fc = reboot.faultCode.toString(16).toUpperCase().padStart(4, '0');
+    const isPanic = stage < 10;
+    const lines = isPanic
+      ? (stage === 1
+          ? [
+              `[!!] KERNEL PANIC // MATRIX_CONSTRUCT DESYNC [0x${fc}]`,
+              `     FATAL: GRAVITY_BUS_LOCK LOST — CORRUPT VECTOR`
+            ]
+          : [
+              `[!!] KERNEL PANIC // MATRIX_CONSTRUCT DESYNC [0x${fc}]`,
+              `     FATAL: GRAVITY_BUS_LOCK LOST — CORRUPT VECTOR`,
+              `>>>  INITIATING HARD REBOOT — OPENING WORMHOLE VECTOR`
+            ])
+      : [
+          `[  0.0000] MATRIX_OS // COLD HARD REBOOT SEQUENCE`,
+          `[  0.1428] FAULT 0x${fc}: CONSTRUCT_BUS_PARITY [CLEARED]`,
+          `[  0.3891] PURGING CORRUPT GLYPH SECTORS......... OK`,
+          `[  0.6410] RE-SEEDING 3D MEGACITY MATRIX......... OK`,
+          `[  0.9104] SYNCING NEURAL RAIN STREAMS........... OK`,
+          `[  1.2400] MOUNTING REALITY_LAYER_0.............. ONLINE _`
+        ].slice(0, clamp(stage - 9, 1, 6));
+
+    rebootCtx.clearRect(0, 0, OVERLAY_W, OVERLAY_H);
+    rebootCtx.font = '700 20px "DejaVu Sans Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
+    rebootCtx.textAlign = 'left';
+    rebootCtx.textBaseline = 'top';
+    let maxW = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const mw = rebootCtx.measureText(lines[i]).width;
+      if (mw > maxW) maxW = mw;
+    }
+    const padX = 22, padY = 18, lineH = 30;
+    rebootUiW = Math.min(OVERLAY_W, Math.ceil(maxW + padX * 2));
+    rebootUiH = Math.min(OVERLAY_H, lines.length * lineH + padY * 2);
+
+    if (isPanic) {
+      rebootCtx.fillStyle = 'rgba(4,1,8,0.86)';
+      rebootCtx.fillRect(0, 0, rebootUiW, rebootUiH);
+      rebootCtx.strokeStyle = theme.tierHex[4];
+      rebootCtx.lineWidth = 2;
+      rebootCtx.strokeRect(1, 1, rebootUiW - 2, rebootUiH - 2);
+    }
+
+    for (let i = 0; i < lines.length; i++) {
+      const ly = padY + i * lineH;
+      rebootCtx.fillStyle = isPanic ? theme.tierHex[4] : theme.haloHex;
+      rebootCtx.globalAlpha = 0.58;
+      rebootCtx.fillText(lines[i], padX + 2, ly + 1);
+      rebootCtx.fillStyle = theme.tierHex[3];
+      rebootCtx.globalAlpha = 0.98;
+      rebootCtx.fillText(lines[i], padX, ly);
+    }
+    rebootCtx.globalAlpha = 1.0;
+
+    gl.bindTexture(gl.TEXTURE_2D, rebootTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, rebootCanvas);
+  }
+
+  /* ---- Trigger Hard Reboot Helper ---- */
+  function startHardReboot() {
+    reboot.active = true;
+    reboot.epoch++;
+    reboot.t = 0;
+    reboot.phase = RB_FAULT;
+    reboot.faultCode = 0xA000 | (hash32((Date.now() ^ (reboot.epoch * 9973)) >>> 0) & 0x5FFF);
+    reboot.spinDir = rand01() < 0.5 ? 1 : -1;
+  }
+
+  /* ---- Pre-Allocated Per-Frame Scene Struct ---- */
+  const sc = {
+    camX: 0, camY: 0, camDist: 0,
+    yaw: 0, pitch: 0, roll: 0,
+    cyYaw: 1, syYaw: 0, cpPit: 1, spPit: 0, crRol: 1, srRol: 0,
+    cx: 0, cy: 0, fov: 600,
+    cityVis: 1, cloudVis: 1, rainVis: 1,
+    reassembleU: 1, reassembleTick: 0,
+    wormholeAlpha: 0, wormholeApproach: 0, wormholeScroll: 0, wormholeSpin: 0,
+    wormholeBendX: 0, wormholeBendY: 0, wormholeScreenYOff: 0,
+    crashSeverity: 0, crtCollapse: 0, flashAlpha: 0, blackoutAlpha: 0,
+    glitching: false, tideAlpha: 0, vigAlpha: 0.14, cloudImm: 0, cloudTint: 0.5,
+    showWhisper: false, whisperAlpha: 0, whisperX: 0, whisperY: 0,
+    showRebootUi: false, rebootUiAlpha: 0, rebootUiStage: 0,
+    tearTick: 0, cityTick: 0,
+  };
+
+  /* World-to-camera scratch output (no tuple/object allocation!) */
+  let w2cX = 0, w2cY = 0, w2cZ = 0;
+  function worldToCam(dx, dy, dz) {
+    const x1 =  dx * sc.cyYaw + dz * sc.syYaw;
+    const z1 = -dx * sc.syYaw + dz * sc.cyYaw;
+    const y2 =  dy * sc.cpPit + z1 * sc.spPit;
+    const z2 = -dy * sc.spPit + z1 * sc.cpPit;
+    w2cX = x1 * sc.crRol - y2 * sc.srRol;
+    w2cY = x1 * sc.srRol + y2 * sc.crRol;
+    w2cZ = z2;
+  }
+
+  function emitSprite(tier, gidx, sx, sy, px, alpha, camZ) {
+    if (px <= 1.8 || alpha <= 0.015 || sprCount >= MAX_SPRITES) return;
+    const pf = px < 4.4 ? smoothstep((px - 1.8) / 2.6) : 1.0;
+    const ea = alpha * pf;
+    if (ea <= 0.015) return;
+    const off = sprCount * 8;
+    const slot = tier * NUM_GLYPHS + gidx;
+    sprRaw[off]     = sx;
+    sprRaw[off + 1] = sy;
+    sprRaw[off + 2] = px;
+    sprRaw[off + 3] = ea;
+    sprRaw[off + 4] = UV_U0[slot];
+    sprRaw[off + 5] = UV_V0[slot];
+    sprRaw[off + 6] = camZ;
+    sprRaw[off + 7] = gidx;
+    sprCount++;
+  }
+
+  /* 30-second True 3D World-Space Per-Glyph Reassembly (scratch outputs -> zero alloc!) */
+  let raWx = 0, raWy = 0, raWz = 0, raTier = 1, raGidx = 0, raAlpha = 1, raSz = 1;
+  function applyReassemble3D(hcell, prio, wx, wy, wz, tier, gidx, alpha, sz) {
+    if (sc.reassembleU >= 0.999) {
+      raWx = wx; raWy = wy; raWz = wz; raTier = tier; raGidx = gidx; raAlpha = alpha; raSz = sz;
+      return true;
+    }
+    const rnd0 = (hcell & 0xffff) / 65536;
+    const tSpawn = 0.02 + prio * 0.56 + rnd0 * 0.29;
+    const wu = (sc.reassembleU - tSpawn) / 0.13;
+    if (wu <= 0) return false;
+    if (wu >= 1) {
+      raWx = wx; raWy = wy; raWz = wz; raTier = tier; raGidx = gidx; raAlpha = alpha; raSz = sz;
+      return true;
+    }
+    const arr = smoothstep(wu);
+    const rem = 1.0 - arr;
+    const rem2 = rem * rem;
+    const ox = ((((hcell >>> 8) & 0xff) / 127.5) - 1.0) * 1.15;
+    const oy = -0.80 - (((hcell >>> 16) & 0xff) / 255.0) * 2.25;
+    const oz = ((((hcell >>> 24) & 0xff) / 127.5) - 1.0) * 0.85;
+    raWx = wx + ox * rem2;
+    raWy = wy + oy * rem2;
+    raWz = wz + oz * rem2;
+    raSz = sz * (0.42 + 0.58 * arr);
+    raAlpha = alpha * smoothstep(wu * 1.40);
+    raGidx = wu < 0.86 ? (hash32(hcell ^ Math.imul(sc.reassembleTick, 2246822519)) % NUM_GLYPHS) : gidx;
+    if (wu > 0.62 && wu < 0.94) {
+      raTier = (((hcell >>> 4) & 15) === 0) ? 4 : 3;
+      raAlpha = Math.min(1.0, raAlpha + 0.28 * Math.sin(((wu - 0.62) / 0.32) * Math.PI));
+    } else {
+      raTier = tier;
+    }
+    return true;
+  }
+
+  function emitWallGlyphs(w, h, b, x0, z0, x1, z1, yTop, yBot, nxOut, wallSalt, skipC0, skipC1) {
+    const yEnd = yBot > 5.85 ? 5.85 : yBot;
+    const wallW = Math.hypot(x1 - x0, z1 - z0);
+    const wallH = yEnd - yTop;
+    if (wallW < 0.2 || wallH < 0.3) return;
+    const faceShade = Math.abs(nxOut) > 0.5 ? 1.0 : 0.72;
+    const qScale = cfg.quality === 0 ? 1.55 : (cfg.quality === 1 ? 1.28 : 1.08);
+    const st = b.style;
+    let cellX = 0.18 * qScale, cellY = 0.18 * qScale, pack = 1.05;
+    if (st === 0) { cellX = 0.16 * qScale; cellY = 0.16 * qScale; }
+    else if (st === 1) { cellX = 0.22 * qScale; cellY = 0.15 * qScale; }
+    else if (st === 2) { cellX = 0.16 * qScale; cellY = 0.19 * qScale; }
+    else if (st === 4) { cellX = 0.26 * qScale; cellY = 0.25 * qScale; }
+    else if (st === 6) { cellX = 0.28 * qScale; cellY = 0.27 * qScale; }
+
+    const cols = clamp(((wallW / cellX) | 0) + 1, 3, 18);
+    const rows = clamp(((wallH / cellY) | 0) + 1, 4, 42);
+    const baseSz = Math.min(wallW / (cols - 1), wallH / (rows - 1)) * pack;
+    const cStart = skipC0 ? 1 : 0;
+    const cEnd   = skipC1 ? cols - 1 : cols;
+
+    for (let c = cStart; c < cEnd; c++) {
+      const u = c / (cols - 1);
+      const isEdge = (c === 0 || c === cols - 1);
+      const gx = x0 + (x1 - x0) * u;
+      const gz = z0 + (z1 - z0) * u;
+      const colPhase = (hash32(b.seed ^ Math.imul(c, 4099)) & 255) * 0.0245;
+      for (let r = 0; r < rows; r++) {
+        const v = r / (rows - 1);
+        const isRoof = (r === 0);
+        const gy = yTop + wallH * v;
+        const botFade = 1.0 - smoothstep((gy - 2.3) / 3.5);
+        if (botFade <= 0.025) break;
+
+        const hcell = hash32(b.seed ^ wallSalt ^ (c * 977 + r * 31337));
+        let tier = 1, a = 0.55, szM = 1.0, shade = faceShade;
+        if (isRoof) { tier = (hcell & 7) < 6 ? 3 : 2; a = 0.94; shade = 1.0; }
+        else if (isEdge) { tier = (hcell & 7) < 3 ? 3 : 2; a = 0.90; shade = 0.96; }
+        else if (st === 0) {
+          if ((r % 5) === 0) { tier = (hcell & 7) < 3 ? 3 : 2; a = 0.86; }
+          else { tier = (hcell & 3) === 0 ? 1 : 0; a = tier === 0 ? 0.66 : 0.48; }
+        } else if (st === 1) {
+          if ((c & 1) === 0) { tier = (r % 9 === 0) ? 3 : 2; a = 0.84; }
+          else { if (r % 3 !== 0) continue; tier = 0; a = 0.44; szM = 0.78; }
+        } else if (st === 2) {
+          const band = r % 5;
+          if (band === 0 || band === 1) { tier = band === 0 && (hcell & 7) < 3 ? 3 : 2; a = band === 0 ? 0.88 : 0.66; }
+          else continue;
+        } else if (st === 3) {
+          const onD = ((c + r) % 6 === 0) || ((c - r + 120) % 6 === 0);
+          if (onD) { tier = 2; a = 0.88; szM = 1.06; }
+          else { if ((hcell & 3) !== 0) continue; tier = 0; a = 0.46; szM = 0.78; }
+        } else if (st === 4) {
+          if ((r % 3 === 0) || (c % 3 === 0)) { tier = 2; a = 0.82; }
+          else { tier = (hcell & 3) === 0 ? 1 : 0; a = 0.64; }
+        } else if (st === 5) {
+          const wv = 0.5 + 0.5 * Math.sin(r * 0.42 - elapsed * 2.5 + colPhase);
+          tier = wv > 0.84 ? 3 : (wv > 0.48 ? 2 : (wv > 0.22 ? 1 : 0));
+          a = wv > 0.84 ? 0.94 : (wv > 0.48 ? 0.72 : 0.48);
+        } else {
+          if (!((r % 3 === 0) || (c % 2 === 0))) continue;
+          tier = 2; a = 0.86;
+        }
+
+        const gHash = ((hcell & 31) === 0) ? hash32(hcell ^ Math.imul(sc.cityTick, 2246822519)) : hcell;
+        let gidx = gHash % NUM_GLYPHS;
+        let wxF = gx, wyF = gy, wzF = gz, effA = a * shade * botFade, effSz = szM;
+        if (sc.reassembleU < 0.999) {
+          const prio = isEdge ? (0.04 + (1.0 - v) * 0.28) : (isRoof ? 0.64 : (0.14 + (1.0 - v) * 0.56));
+          if (!applyReassemble3D(hcell, prio, wxF, wyF, wzF, tier, gidx, effA, effSz)) continue;
+          wxF = raWx; wyF = raWy; wzF = raWz; tier = raTier; gidx = raGidx; effA = raAlpha; effSz = raSz;
+        }
+
+        worldToCam(wxF - sc.camX, wyF - sc.camY, wzF - sc.camDist);
+        if (w2cZ < Z_NEAR + 0.05 || w2cZ >= Z_CITY_FAR) continue;
+        const invZ = 1.0 / w2cZ;
+        const sx = sc.cx + w2cX * sc.fov * invZ;
+        const sy = sc.cy + w2cY * sc.fov * invZ;
+        const px = baseSz * effSz * sc.fov * invZ;
+        if (sx < -px || sx > w + px || sy < -px || sy > h + px) continue;
+        const fog = 1.0 - smoothstep((w2cZ - 14.0) / (Z_CITY_FAR - 14.0));
+        if (fog <= 0.015) continue;
+        if (sc.tideAlpha > 0.05 && (isEdge || isRoof) && (hcell & 3) === 0) tier = 4;
+        emitSprite(tier, gidx, sx, sy, px, effA * fog * sc.cityVis, w2cZ);
+      }
+    }
+  }
+
+  function emitBuilding(w, h, b) {
+    const diving = (reboot.phase === RB_DIVE);
+    const minCz = diving ? -14.0 : (-b.halfD - 1.2);
+    if (b.camZ < minCz || b.camZ > Z_CITY_FAR + b.halfD + 4.0) return;
+    if (!diving) {
+      worldToCam(b.wx - sc.camX, 0, b.wz - sc.camDist);
+      if (w2cZ > 1.0 && Math.abs(w2cX) > w2cZ * 1.38 + b.halfW + b.halfD + 1.5) return;
+    }
+
+    const xl = b.wx - b.halfW, xr = b.wx + b.halfW;
+    const zf = b.wz - b.halfD, zb = b.wz + b.halfD;
+    const frontVis = sc.camDist < zf;
+    const leftVis  = sc.camX < xl;
+    const rightVis = !leftVis && sc.camX > xr;
+
+    if (frontVis) emitWallGlyphs(w, h, b, xl, zf, xr, zf, b.yTop, b.yBot, 0, 0x11111111, false, false);
+    if (leftVis)  emitWallGlyphs(w, h, b, xl, zb, xl, zf, b.yTop, b.yBot, -1, 0x22222222, false, frontVis);
+    else if (rightVis) emitWallGlyphs(w, h, b, xr, zf, xr, zb, b.yTop, b.yBot, 1, 0x33333333, frontVis, false);
+
+    if (b.hasSb) {
+      const sxl = b.wx - b.sbHw, sxr = b.wx + b.sbHw, szf = b.wz - b.sbHd, szb = b.wz + b.sbHd;
+      const sf = sc.camDist < szf, sl = sc.camX < sxl, sr = !sl && sc.camX > sxr;
+      if (sf) emitWallGlyphs(w, h, b, sxl, szf, sxr, szf, b.sbTop, b.yTop, 0, 0x44441111, false, false);
+      if (sl) emitWallGlyphs(w, h, b, sxl, szb, sxl, szf, b.sbTop, b.yTop, -1, 0x44442222, false, sf);
+      else if (sr) emitWallGlyphs(w, h, b, sxr, szf, sxr, szb, b.sbTop, b.yTop, 1, 0x44443333, sf, false);
+    }
+
+    if (b.hasHolo) {
+      const hx = b.wx + b.holoSide * (b.halfW + 0.36), hz = b.wz - b.halfD + 0.12;
+      for (let k = 0; k < 8; k++) {
+        const gy = b.holoY0 + (b.holoY1 - b.holoY0) * (k / 7);
+        const hh = hash32(b.seed ^ (k * 353 + 0x519A));
+        let gidx = hash32(b.seed ^ (k * 353 + (sc.cityTick >>> 1))) % NUM_GLYPHS;
+        let ht = b.holoTier, ha = 0.92 * (0.72 + 0.28 * Math.sin(elapsed * 3.2 + k * 0.45 + b.beaconPhase)), hsz = 0.25;
+        let wxF = hx, wyF = gy, wzF = hz;
+        if (sc.reassembleU < 0.999) {
+          if (!applyReassemble3D(hh, 0.78, wxF, wyF, wzF, ht, gidx, ha, hsz)) continue;
+          wxF = raWx; wyF = raWy; wzF = raWz; ht = raTier; gidx = raGidx; ha = raAlpha; hsz = raSz;
+        }
+        worldToCam(wxF - sc.camX, wyF - sc.camY, wzF - sc.camDist);
+        if (w2cZ < Z_NEAR + 0.05 || w2cZ >= Z_CITY_FAR) continue;
+        const invZ = 1.0 / w2cZ;
+        const fog = 1.0 - smoothstep((w2cZ - 14.0) / (Z_CITY_FAR - 14.0));
+        emitSprite(ht, gidx, sc.cx + w2cX * sc.fov * invZ, sc.cy + w2cY * sc.fov * invZ, hsz * sc.fov * invZ, ha * fog * sc.cityVis, w2cZ);
+      }
+    }
+
+    if (b.hasSpire) {
+      const crown = b.hasSb ? b.sbTop : b.yTop;
+      for (let k = 1; k <= 6; k++) {
+        const tip = (k === 6);
+        const sh = hash32(b.seed ^ (k * 991));
+        let gidx = sh % NUM_GLYPHS;
+        let st = tip ? b.beaconTier : 2;
+        let sa = tip ? (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(elapsed * 2.6 + b.beaconPhase))) : 0.68;
+        let ssz = tip ? 0.34 : 0.19;
+        let wxF = b.wx, wyF = crown - b.spireH * (k / 6), wzF = b.wz;
+        if (sc.reassembleU < 0.999) {
+          if (!applyReassemble3D(sh, 0.86, wxF, wyF, wzF, st, gidx, sa, ssz)) continue;
+          wxF = raWx; wyF = raWy; wzF = raWz; st = raTier; gidx = raGidx; sa = raAlpha; ssz = raSz;
+        }
+        worldToCam(wxF - sc.camX, wyF - sc.camY, wzF - sc.camDist);
+        if (w2cZ < Z_NEAR + 0.05 || w2cZ >= Z_CITY_FAR) continue;
+        const invZ = 1.0 / w2cZ;
+        const fog = 1.0 - smoothstep((w2cZ - 14.0) / (Z_CITY_FAR - 14.0));
+        emitSprite(st, gidx, sc.cx + w2cX * sc.fov * invZ, sc.cy + w2cY * sc.fov * invZ, ssz * sc.fov * invZ, sa * fog * sc.cityVis, w2cZ);
+      }
+    }
+  }
+
+  /* ---- Resize Handler (capped smart DPR for low GPU fill-rate on 4K/5K/Retina!) ---- */
+  let viewW = 1280, viewH = 720;
+  function resizeCanvas() {
+    const maxDpr = cfg.quality === 0 ? 0.85 : (cfg.quality === 1 ? 1.0 : 1.25);
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    let w = Math.max(320, Math.floor(window.innerWidth * dpr));
+    let h = Math.max(240, Math.floor(window.innerHeight * dpr));
+    const maxW = cfg.quality === 0 ? 1600 : (cfg.quality === 1 ? 1920 : 2560);
+    if (w > maxW) {
+      const s = maxW / w;
+      w = maxW;
+      h = Math.max(240, Math.floor(h * s));
+    }
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    viewW = w;
+    viewH = h;
+  }
+
+  /* ---- Main Update & Render Tick (Strict Zero-GC + Consistent Frame Pacing) ---- */
+  function updateAndProject(dt) {
     elapsed += dt;
     const t = elapsed;
 
-    const w = canvas.width, h = canvas.height;
-    const cx = w * 0.5, cy = h * 0.5;
-    const fov = Math.min(w, h) * 0.82;
+    /* Advance Hard Reboot state machine */
+    if (!reboot.active) {
+      if (cfg.enableReboot) {
+        reboot.nextTimer -= dt;
+        if (reboot.nextTimer <= 0) startHardReboot();
+      }
+    } else {
+      reboot.t += dt;
+      const rt = reboot.t;
+      if (rt < T_FAULT) reboot.phase = RB_FAULT;
+      else if (rt < T_DIVE) reboot.phase = RB_DIVE;
+      else if (rt < T_WORMHOLE) reboot.phase = RB_WORMHOLE;
+      else if (rt < T_COLLAPSE) reboot.phase = RB_COLLAPSE;
+      else if (rt < T_BIOS) reboot.phase = RB_BIOS;
+      else if (rt < T_END) reboot.phase = RB_EMERGE;
+      else {
+        reboot.active = false;
+        reboot.phase = RB_IDLE;
+        reboot.t = 0;
+        reboot.nextTimer = cfg.rebootMinSec + rand01() * Math.max(10, cfg.rebootMaxSec - cfg.rebootMinSec);
+      }
+    }
 
-    const flySpeed = 0.72 + 0.18 * Math.sin(t * 0.23);
-    const camX = Math.sin(t * 0.27) * 0.75 + Math.sin(t * 0.11) * 0.35;
-    const camY = Math.cos(t * 0.19) * 0.28;
-    const yaw   = Math.sin(t * 0.21) * 0.26;
-    const pitch = Math.sin(t * 0.15) * 0.10;
-    const roll  = Math.sin(t * 0.27) * 0.065;
+    if ((reboot.phase === RB_COLLAPSE && reboot.t >= 7.42) || reboot.phase === RB_BIOS || reboot.phase === RB_EMERGE) {
+      if (reboot.reseededEpoch !== reboot.epoch) {
+        reboot.reseededEpoch = reboot.epoch;
+        initWorld(camDist + 90.0 + rand01() * 140.0);
+      }
+    }
 
-    const cyY = Math.cos(yaw),   syY = Math.sin(yaw);
-    const cpP = Math.cos(pitch), spP = Math.sin(pitch);
-    const crR = Math.cos(roll),  srR = Math.sin(roll);
+    sc.cityVis = 1; sc.cloudVis = 1; sc.rainVis = 1; sc.reassembleU = 1;
+    sc.reassembleTick = (t * 20) | 0;
+    sc.wormholeAlpha = 0; sc.wormholeApproach = 0; sc.wormholeScreenYOff = 0;
+    sc.wormholeSpin = 0; sc.wormholeBendX = 0; sc.wormholeBendY = 0;
+    sc.crashSeverity = 0; sc.crtCollapse = 0; sc.flashAlpha = 0; sc.blackoutAlpha = 0;
+    sc.showRebootUi = false; sc.rebootUiAlpha = 0; sc.rebootUiStage = 0;
+    sc.tearTick = (t * 24) | 0;
+    sc.cityTick = (t * 9) | 0;
 
-    // Update glitch
+    let flySpeed = 2.35 + 0.45 * Math.sin(t * 0.21);
+    const rph = reboot.phase, rt = reboot.t;
+    if (rph === RB_FAULT) {
+      const u = rt / T_FAULT;
+      flySpeed *= (1 - 0.72 * smoothstep(u)) * (((rt * 7.5) % 1) < 0.22 ? 0.15 : 1.0);
+    } else if (rph === RB_DIVE) {
+      flySpeed *= 0.28 * (1 - smoothstep((rt - T_FAULT) / (T_DIVE - T_FAULT)));
+    } else if (rph === RB_WORMHOLE || rph === RB_COLLAPSE || rph === RB_BIOS) {
+      flySpeed = 0;
+    } else if (rph === RB_EMERGE) {
+      flySpeed *= 0.42 + 0.58 * smoothstep((rt - T_BIOS) / (T_END - T_BIOS));
+    }
+
+    camDist += flySpeed * dt;
+    const az = camDist;
+    const camX = streetCenterX(az), camY = flightAltY(az);
+    const targetYaw = -Math.atan2(streetCenterX(az + 4.8) - camX, 4.8) * 0.82;
+    const targetPitch = -Math.atan2(flightAltY(az + 5.2) - camY, 5.2) * 0.65;
+    const targetRoll = clamp(-targetYaw * 0.34, -0.22, 0.22);
+    const damp = 1.0 - Math.exp(-dt * 3.8);
+    if (rph === RB_IDLE || rph === RB_FAULT || rph === RB_EMERGE) {
+      smoothYaw   += (targetYaw - smoothYaw) * damp;
+      smoothPitch += (targetPitch - smoothPitch) * damp;
+      smoothRoll  += (targetRoll - smoothRoll) * damp;
+    }
+
+    const baseFov = Math.min(viewW, viewH) * 0.82;
+    let effFov = baseFov, effYaw = smoothYaw, effPitch = smoothPitch, effRoll = smoothRoll, effCamY = camY;
+
+    if (rph === RB_IDLE) {
+      reboot.diveDropY = 0; reboot.scrollAcc = 0;
+    } else if (rph === RB_FAULT) {
+      const u = rt / T_FAULT, su = smoothstep(u), amp = 0.014 + 0.052 * su;
+      effYaw   += amp * (Math.sin(rt * 61) * 0.65 + Math.cos(rt * 113) * 0.35);
+      effPitch += amp * (Math.cos(rt * 53) * 0.60 - 0.14 * su);
+      effRoll  += amp * 1.45 * Math.sin(rt * 47 + 0.7);
+      sc.crashSeverity = 0.32 + 0.68 * su;
+      sc.showRebootUi = true;
+      sc.rebootUiStage = u < 0.52 ? 1 : 2;
+      sc.rebootUiAlpha = (0.78 + 0.22 * su) * (Math.sin(rt * 58) > -0.78 ? 1 : 0.35);
+    } else if (rph === RB_DIVE) {
+      const u = (rt - T_FAULT) / (T_DIVE - T_FAULT);
+      const panU = smoothstep(u * 1.18);
+      effPitch = smoothPitch * (1 - panU) + (-1.48) * panU;
+      effYaw   = smoothYaw * (1 - panU) + Math.sin(u * 14) * 0.035 * (1 - u * 0.5);
+      effRoll  = smoothRoll * (1 - panU) + reboot.spinDir * (0.38 * Math.sin(u * Math.PI) + 1.15 * u * u);
+      reboot.diveDropY += (2.5 + 24.0 * u * u) * dt;
+      effCamY = camY + reboot.diveDropY;
+      effFov = baseFov * (1.0 - 0.22 * smoothstep(u));
+      sc.wormholeAlpha = smoothstep((u - 0.08) / 0.82);
+      sc.wormholeApproach = smoothstep((u - 0.05) / 0.95);
+      sc.wormholeScreenYOff = (1 - panU) * 0.46;
+      reboot.scrollAcc += (5.0 + 14.0 * u * u) * dt;
+      sc.wormholeScroll = reboot.scrollAcc;
+      sc.wormholeSpin = reboot.spinDir * (1.15 * u * u);
+      sc.wormholeBendX = Math.sin(rt * 2.1) * 0.04 * sc.wormholeAlpha;
+      sc.wormholeBendY = Math.cos(rt * 1.8) * 0.03 * sc.wormholeAlpha;
+      sc.cityVis = 1 - smoothstep((u - 0.58) / 0.42);
+      sc.cloudVis = 1 - smoothstep((u - 0.35) / 0.45);
+      sc.rainVis = 1 - 0.55 * smoothstep((u - 0.40) / 0.60);
+      sc.crashSeverity = 0.62 * (1 - 0.55 * u);
+      if (u < 0.38) { sc.showRebootUi = true; sc.rebootUiStage = 2; sc.rebootUiAlpha = (1 - u / 0.38) * 0.85; }
+    } else if (rph === RB_WORMHOLE) {
+      const u = (rt - T_DIVE) / (T_WORMHOLE - T_DIVE);
+      effPitch = -1.48; effYaw = 0;
+      effRoll = reboot.spinDir * (1.15 + u * 6.4 + 0.40 * Math.sin(u * 8.5));
+      effFov = baseFov * (0.78 - 0.14 * smoothstep(u));
+      sc.cityVis = 0; sc.cloudVis = 0; sc.rainVis = 0.55;
+      sc.wormholeAlpha = 1; sc.wormholeApproach = 1;
+      reboot.scrollAcc += (15.0 + 22.0 * u * u) * dt;
+      sc.wormholeScroll = reboot.scrollAcc;
+      sc.wormholeSpin = reboot.spinDir * (1.15 + u * 6.4);
+      sc.wormholeBendX = Math.sin(rt * 1.9) * 0.11 + Math.cos(rt * 3.1) * 0.04;
+      sc.wormholeBendY = Math.cos(rt * 1.6) * 0.09 + Math.sin(rt * 2.7) * 0.03;
+      if (u > 0.78) {
+        const su = (u - 0.78) / 0.22;
+        sc.flashAlpha = smoothstep(su) * 0.88;
+        sc.crashSeverity = 0.35 + 0.65 * su;
+      } else {
+        sc.crashSeverity = 0.14 + 0.16 * (0.5 + 0.5 * Math.sin(rt * 13));
+      }
+    } else if (rph === RB_COLLAPSE) {
+      const u = (rt - T_WORMHOLE) / (T_COLLAPSE - T_WORMHOLE);
+      sc.cityVis = 0; sc.cloudVis = 0; sc.rainVis = 0;
+      if (u < 0.16) {
+        const su = u / 0.16;
+        sc.wormholeAlpha = 1 - su; sc.wormholeApproach = 1; sc.wormholeScroll = reboot.scrollAcc;
+        sc.flashAlpha = 0.95 * (1 - 0.35 * su); sc.crashSeverity = 1;
+      } else if (u < 0.50) {
+        const cu = (u - 0.16) / 0.34;
+        sc.wormholeAlpha = (1 - cu) * 0.35; sc.wormholeApproach = 1; sc.wormholeScroll = reboot.scrollAcc;
+        sc.crtCollapse = cu; sc.flashAlpha = (1 - cu) * 0.35; sc.crashSeverity = (1 - cu) * 0.70;
+      } else {
+        sc.blackoutAlpha = 1;
+      }
+    } else if (rph === RB_BIOS) {
+      const u = (rt - T_COLLAPSE) / (T_BIOS - T_COLLAPSE);
+      sc.cityVis = 0; sc.cloudVis = 0;
+      sc.rainVis = smoothstep((u - 0.35) / 0.65) * 0.35;
+      sc.blackoutAlpha = 0.95 - 0.12 * smoothstep(u);
+      sc.showRebootUi = true;
+      sc.rebootUiStage = clamp(10 + ((u * 6) | 0), 10, 15);
+      sc.rebootUiAlpha = u < 0.08 ? (u / 0.08) : 1;
+    } else if (rph === RB_EMERGE) {
+      const u = clamp((rt - T_BIOS) / (T_END - T_BIOS), 0, 1);
+      sc.cityVis = 1;
+      sc.reassembleU = u;
+      sc.cloudVis = smoothstep((u - 0.42) / 0.56);
+      sc.rainVis = 0.35 + 0.65 * smoothstep(u / 0.22);
+      sc.blackoutAlpha = u < 0.09 ? (0.83 * (1 - smoothstep(u / 0.09))) : 0;
+      if (u < 0.025) { sc.flashAlpha = 0.34 * (1 - u / 0.025); sc.crashSeverity = 0.24 * (1 - u / 0.025); }
+      if (u < 0.07) { sc.showRebootUi = true; sc.rebootUiStage = 15; sc.rebootUiAlpha = u < 0.03 ? 1 : (1 - (u - 0.03) / 0.04); }
+    }
+
+    sc.camX = camX; sc.camY = effCamY; sc.camDist = az;
+    sc.yaw = effYaw; sc.pitch = effPitch; sc.roll = effRoll;
+    sc.cyYaw = Math.cos(effYaw); sc.syYaw = Math.sin(effYaw);
+    sc.cpPit = Math.cos(effPitch); sc.spPit = Math.sin(effPitch);
+    sc.crRol = Math.cos(effRoll); sc.srRol = Math.sin(effRoll);
+    sc.cx = viewW * 0.5; sc.cy = viewH * 0.5; sc.fov = effFov;
+
+    /* Update glitch, tide, face, whispers */
     if (glitch.activeTime > 0) {
       glitch.activeTime -= dt;
-      if (Math.random() > 0.55) glitch.shearX = (Math.random() * 2 - 1) * 34;
+      if (rand01() > 0.65) glitch.shearX = (rand01() * 2 - 1) * 34;
     } else {
       glitch.timer -= dt;
       if (glitch.timer <= 0) {
-        glitch.activeTime = 0.09 + Math.random() * 0.19;
-        glitch.timer = 2.2 + Math.random() * 5.2;
-        glitch.sliceY = Math.random() * h;
-        glitch.sliceH = 35 + Math.random() * 140;
-        glitch.shearX = (Math.random() * 2 - 1) * 36;
-        glitch.blackout = Math.random() < 0.18;
+        glitch.activeTime = 0.09 + rand01() * 0.16;
+        glitch.timer = 2.8 + rand01() * 5.6;
+        glitch.sliceY = rand01() * viewH;
+        glitch.sliceH = 35 + rand01() * 140;
+        glitch.shearX = (rand01() * 2 - 1) * 36;
+        glitch.blackout = rand01() < 0.14;
       }
     }
-    const glitching = glitch.activeTime > 0;
+    sc.glitching = glitch.activeTime > 0 || sc.crashSeverity > 0.25;
+    if (glitch.tideTime > 0) {
+      glitch.tideTime -= dt;
+      sc.tideAlpha = 0.09 + 0.10 * (0.5 + 0.5 * Math.sin(elapsed * 43));
+    } else {
+      sc.tideAlpha = 0;
+      if (rph === RB_IDLE && !face.active) {
+        glitch.tideTimer -= dt;
+        if (glitch.tideTimer <= 0) { glitch.tideTime = 0.6 + rand01() * 0.4; glitch.tideTimer = 50 + rand01() * 70; }
+      }
+    }
 
-    // Update streams
-    for (const s of streams) {
-      s.z -= flySpeed * dt;
+    /* Update streams */
+    const activeStreams = cfg.quality === 0 ? 72 : (cfg.quality === 1 ? 100 : NUM_STREAMS);
+    const rainSpd = 0.85 + 0.25 * Math.sin(t * 0.23);
+    for (let i = 0; i < activeStreams; i++) {
+      const s = streams[i];
+      s.z -= rainSpd * dt;
       s.y += s.fallSpeed * dt;
       s.mutTimer -= dt;
       if (s.mutTimer <= 0) {
-        s.mutTimer = 0.04 + Math.random() * 0.08;
-        s.glyphs[0] = (Math.random() * GLYPHS.length) | 0;
-        s.glyphs[(Math.random() * TAIL_LEN) | 0] = (Math.random() * GLYPHS.length) | 0;
-        s.glyphs[(Math.random() * TAIL_LEN) | 0] = (Math.random() * GLYPHS.length) | 0;
+        s.mutTimer = 0.05 + rand01() * 0.08;
+        s.glyphs[0] = randInt(NUM_GLYPHS);
+        s.glyphs[randInt(TAIL_LEN)] = randInt(NUM_GLYPHS);
       }
-      if (s.z < Z_NEAR) resetStream(s, Z_FAR - 0.8, Z_FAR + 0.6);
-      if (s.y - TAIL_LEN * s.spacing > WORLD_Y + 0.8) s.y = -WORLD_Y - Math.random() * 0.8;
-
-      const dx = s.x - camX, dy = s.y - camY, dz = s.z;
-      const zx = -dx * syY + dz * cyY;
-      s.camZ = -dy * spP + zx * cpP;
+      if (s.z < Z_NEAR) resetStream(s, Z_FAR - 0.9, Z_FAR + 0.6);
+      if (s.y - TAIL_LEN * s.spacing > WORLD_Y + 0.8) s.y = -WORLD_Y - rand01() * 0.8;
+      const zx = -s.x * sc.syYaw + s.z * sc.cyYaw;
+      s.camZ = -s.y * sc.spPit + zx * sc.cpPit;
     }
-    streams.sort((a, b) => b.camZ - a.camZ);
 
-    // Draw cached background
-    ctx.globalAlpha = 1;
-    ctx.drawImage(bgCache, 0, 0);
+    /* Update buildings & clouds */
+    if (cfg.showCity && sc.cityVis > 0.005) {
+      for (let i = 0; i < MAX_BLDGS; i += 2) {
+        const mb = Math.max(bldgs[i].wz + bldgs[i].halfD, bldgs[i + 1].wz + bldgs[i + 1].halfD);
+        if (mb < az - 1.6) {
+          if (nextBlockZ < az + Z_SPAWN_AHEAD) nextBlockZ = az + Z_SPAWN_AHEAD;
+          spawnCityBlock(nextBlockZ, i);
+          nextBlockZ += 1.95 + rand01() * 0.72;
+        }
+      }
+      for (let i = 0; i < MAX_BLDGS; i++) {
+        const b = bldgs[i];
+        const dx = b.wx - sc.camX, dy = (b.yTop + b.yBot) * 0.5 - sc.camY, dz = b.wz - az;
+        b.camZ = -dy * sc.spPit + (-dx * sc.syYaw + dz * sc.cyYaw) * sc.cpPit;
+      }
+      for (let i = 0; i < NUM_TRAFFIC; i++) {
+        const tr = traffic[i];
+        tr.wx += tr.vx * dt; tr.wz += tr.vz * dt;
+        if (tr.wz < az - 1 || tr.wz > az + Z_CITY_FAR + 4 || Math.abs(tr.wx - camX) > 16) initTraffic(tr, az + 6);
+      }
+    }
 
-    // Draw 3D streams
-    for (const s of streams) {
-      if (s.camZ < Z_NEAR || s.camZ > Z_FAR + 1) continue;
-      const depthNorm = clamp(1 - (s.camZ - Z_NEAR) / (Z_FAR - Z_NEAR));
+    cloudCount = 0;
+    let imm = 0, tAcc = 0, tW = 0;
+    if (cfg.showClouds && sc.cloudVis > 0.005) {
+      for (let b = 0; b < MAX_CLOUD_BANKS; b++) {
+        if (cloudBanks[b].wzCenter < az - 4.8) {
+          if (nextCloudZ < az + 26) nextCloudZ = az + 26;
+          spawnCloudBank(b, nextCloudZ);
+          nextCloudZ += 12 + rand01() * 11;
+        }
+      }
+      for (let p = 0; p < MAX_CLOUD_PUFFS; p++) {
+        const cp = cloudPuffs[p];
+        cp.wx += cp.driftX * dt; cp.wy += cp.driftY * dt;
+        const dx = cp.wx - sc.camX, dy = cp.wy - sc.camY, dz = cp.wz - az;
+        worldToCam(dx, dy, dz);
+        cp.camZ = w2cZ;
+        const dist3 = Math.hypot(dx, dy, dz);
+        if (dist3 < cp.radius * 1.35) {
+          const c = smoothstep(1 - dist3 / (cp.radius * 1.35)) * cp.alpha * 1.45 * sc.cloudVis;
+          imm += c; tAcc += cp.tint * c; tW += c;
+        }
+        if (w2cZ < 0.35 || w2cZ > Z_CITY_FAR + 4) continue;
+        const invZ = 1 / w2cZ;
+        const sx = sc.cx + w2cX * sc.fov * invZ, sy = sc.cy + w2cY * sc.fov * invZ;
+        const pr = cp.radius * sc.fov * invZ;
+        if (pr < 12 || sx < -pr || sx > viewW + pr || sy < -pr || sy > viewH + pr) continue;
+        const a = cp.alpha * (1 - smoothstep((w2cZ - 16) / (Z_CITY_FAR - 12))) * smoothstep((w2cZ - 0.35) / 1.4) * sc.cloudVis;
+        if (a <= 0.01) continue;
+        const co = cloudCount * 8;
+        cloudRaw[co] = sx; cloudRaw[co + 1] = sy; cloudRaw[co + 2] = pr; cloudRaw[co + 3] = a;
+        cloudRaw[co + 4] = w2cZ; cloudRaw[co + 5] = cp.seed; cloudRaw[co + 6] = cp.tint; cloudRaw[co + 7] = 0;
+        cloudCount++;
+      }
+    }
+    sc.cloudImm = Math.min(0.52, imm);
+    sc.cloudTint = tW > 1e-4 ? tAcc / tW : 0.5;
 
-      for (let k = TAIL_LEN - 1; k >= 0; k--) {
-        const wx = s.x - camX;
-        const wy = (s.y - k * s.spacing) - camY;
-        const wz = s.z;
+    /* Update Whisper */
+    sc.showWhisper = false;
+    if (rph === RB_IDLE) {
+      if (!whisper.active) {
+        whisper.timer -= dt;
+        if (whisper.timer <= 0) {
+          whisper.active = true;
+          whisper.idx = randInt(GHOST_WHISPERS.length);
+          whisper.text = GHOST_WHISPERS[whisper.idx];
+          whisper.rendered = whisper.text;
+          whisper.timer = 0; whisper.dur = 1.6 + rand01() * 1.4;
+          whisper.nx = 0.14 + rand01() * 0.54; whisper.ny = 0.18 + rand01() * 0.62;
+          whisper.dirty = true;
+        }
+      } else {
+        whisper.timer += dt;
+        if (whisper.timer >= whisper.dur) {
+          whisper.active = false; whisper.timer = 10 + rand01() * 12;
+        } else {
+          const u = whisper.timer / whisper.dur;
+          sc.showWhisper = true;
+          sc.whisperAlpha = clamp((u < 0.2 ? u / 0.2 : (u > 0.75 ? (1 - u) / 0.25 : 1)) * (sc.glitching ? 0.62 : 0.42), 0, 1);
+          sc.whisperX = whisper.nx * viewW + (sc.glitching ? glitch.shearX * 0.5 : 0);
+          sc.whisperY = whisper.ny * viewH;
+          whisper.corruptTimer -= dt;
+          if (whisper.corruptTimer <= 0) {
+            whisper.corruptTimer = 0.22;
+            const src = whisper.text;
+            if (sc.glitching || rand01() < 0.22) {
+              const p = randInt(src.length);
+              whisper.rendered = src[p] !== ' ' ? (src.slice(0, p) + randInt(10) + src.slice(p + 1)) : src;
+            } else whisper.rendered = src;
+            whisper.dirty = true;
+          }
+        }
+      }
+    }
 
-        const x1 =  wx * cyY + wz * syY;
-        const z1 = -wx * syY + wz * cyY;
-        const y2 =  wy * cpP + z1 * spP;
-        const z2 = -wy * spP + z1 * cpP;
-        if (z2 < Z_NEAR) continue;
+    /* Heartbeat vignette */
+    const bpm = (face.active && !face.subliminal) ? 116 : (sc.glitching ? 92 : 44);
+    heartPhase = (heartPhase + dt * bpm / 60) % 1;
+    const thump = heartPhase < 0.14 ? (1 - heartPhase / 0.14) : (heartPhase > 0.30 && heartPhase < 0.44 ? (1 - (heartPhase - 0.30) / 0.14) * 0.55 : 0);
+    sc.vigAlpha = 0.10 + 0.32 * thump * (face.active ? 1.0 : 0.5);
 
-        const x3 = x1 * crR - y2 * srR;
-        const y3 = x1 * srR + y2 * crR;
+    /* ---- Project All Sprites Into Zero-GC Typed Array ---- */
+    sprCount = 0;
+
+    if (cfg.showCity && sc.cityVis > 0.005) {
+      for (let i = 0; i < MAX_BLDGS; i++) emitBuilding(viewW, viewH, bldgs[i]);
+      const tVis = sc.reassembleU < 0.999 ? smoothstep((sc.reassembleU - 0.52) / 0.38) : 1.0;
+      if (tVis > 0.01) {
+        for (let ti = 0; ti < NUM_TRAFFIC; ti++) {
+          const tr = traffic[ti];
+          const spd = Math.hypot(tr.vx, tr.vz) || 1;
+          const dxd = tr.vx / spd, dzd = tr.vz / spd;
+          for (let k = 0; k < tr.len; k++) {
+            worldToCam(tr.wx - dxd * k * 0.24 - sc.camX, tr.wy - sc.camY, tr.wz - dzd * k * 0.24 - az);
+            if (w2cZ < Z_NEAR + 0.1 || w2cZ >= Z_CITY_FAR) continue;
+            const invZ = 1 / w2cZ;
+            const fog = 1 - smoothstep((w2cZ - 14) / (Z_CITY_FAR - 14));
+            emitSprite(k === 0 ? tr.tier : 2, hash32(tr.seed ^ (k * 97 + sc.cityTick)) % NUM_GLYPHS,
+                       sc.cx + w2cX * sc.fov * invZ, sc.cy + w2cY * sc.fov * invZ,
+                       (k === 0 ? 0.20 : 0.14) * sc.fov * invZ, (1 - k / tr.len) * 0.90 * fog * tVis * sc.cityVis, w2cZ);
+          }
+        }
+      }
+    }
+
+    /* 3D Pure-Glyph Spiraling Matrix Wormhole Tunnel + Hyperspace Code-Comets */
+    if (sc.wormholeAlpha > 0.005) {
+      const WH_RINGS = 32, WH_SPOKES = 24, RING_STEP = 0.74, TUNNEL_LEN = WH_RINGS * RING_STEP;
+      const scrollMod = sc.wormholeScroll % RING_STEP;
+      const zBase = (1 - sc.wormholeApproach) * 13.5;
+      const tickFast = (elapsed * 22) | 0;
+      const eSalt = Math.imul(reboot.epoch, 2654435761) >>> 0;
+      for (let r = 0; r < WH_RINGS; r++) {
+        let zLoc = r * RING_STEP - scrollMod;
+        if (zLoc < 0.08) zLoc += TUNNEL_LEN;
+        const z2 = zLoc + zBase + Z_NEAR;
+        if (z2 < Z_NEAR + 0.04 || z2 > 28) continue;
         const invZ = 1 / z2;
-        const sx = cx + x3 * fov * invZ;
-        const sy = cy + y3 * fov * invZ;
-        const pxSize = 0.145 * fov * invZ;
-
-        if (sx < -pxSize || sx > w + pxSize || sy < -pxSize || sy > h + pxSize) continue;
-
-        const alpha = clamp((1 - k / TAIL_LEN) * (0.22 + 0.78 * depthNorm));
-        const gidx = s.glyphs[k];
-
-        if (pxSize > 16 && alpha > 0.18) {
-          const layers = pxSize > 38 ? 3 : 2;
-          const vx = (sx - cx) * 0.015 * depthNorm;
-          const vy = (sy - cy) * 0.015 * depthNorm;
-          for (let l = layers; l >= 1; l--) {
-            const frac = l / layers;
-            drawSprite(sprites[0][gidx], sx - vx * l, sy - vy * l, pxSize * (1 - 0.045 * l), alpha * (0.58 - 0.14 * frac));
-          }
+        const bx = sc.wormholeBendX * zLoc * 0.42 + Math.sin(zLoc * 0.34 - sc.wormholeScroll * 0.32) * (zLoc * 0.055);
+        const by = sc.wormholeBendY * zLoc * 0.42 + Math.cos(zLoc * 0.29 - sc.wormholeScroll * 0.27) * (zLoc * 0.050);
+        const rad = (1.72 + 0.28 * Math.sin(zLoc * 0.52 - sc.wormholeScroll * 0.45)) * (1 + (1 - sc.wormholeApproach) * 0.45 * Math.exp(-zLoc * 0.25));
+        const df = (1 - smoothstep((z2 - 14) / 14)) * smoothstep((z2 - Z_NEAR) / 0.55);
+        if (df <= 0.01) continue;
+        const rHash = hash32((Math.floor((sc.wormholeScroll + zLoc) / RING_STEP) | 0) ^ eSalt);
+        const shock = (rHash % 9) === 0;
+        for (let s = 0; s < WH_SPOKES; s++) {
+          const ang = (s / WH_SPOKES) * 6.2831853 + zLoc * 0.34 * reboot.spinDir + sc.wormholeSpin * 0.85;
+          const sx = sc.cx + (bx + Math.cos(ang) * rad) * sc.fov * invZ;
+          const sy = sc.cy + sc.wormholeScreenYOff * viewH + (by + Math.sin(ang) * rad) * sc.fov * invZ;
+          const px = (shock ? 0.24 : 0.19) * sc.fov * invZ;
+          if (px < 4 || sx < -px || sx > viewW + px || sy < -px || sy > viewH + px) continue;
+          const gh = hash32(rHash ^ Math.imul(s, 2246822519) ^ Math.imul(tickFast >>> 1, 3266489917));
+          const arm = 0.5 + 0.5 * Math.sin(ang * 3 - zLoc * 0.55);
+          const tier = (shock && (gh % 5) === 0) ? 4 : ((arm > 0.84 || shock) ? 3 : (arm > 0.45 ? 2 : 1));
+          let a = (0.48 + 0.48 * arm) * df * sc.wormholeAlpha;
+          if (px > 58) a *= 1 - smoothstep((px - 58) / 42);
+          emitSprite(tier, gh % NUM_GLYPHS, sx, sy, px, a, z2);
         }
-        const tier = k === 0 ? 3 : (k <= 3 && depthNorm > 0.35 ? 2 : 1);
-        drawSprite(sprites[tier][gidx], sx, sy, pxSize, alpha);
       }
-    }
-
-    // Update & draw viewer-tracking haunted 3D face
-    if (!face.active) {
-      face.timer -= dt;
-      if (face.timer <= 0) startFace(camX, camY, face.lastIdx !== -1 && Math.random() < 0.30);
-    } else {
-      face.timer += dt;
-      const tForm = face.subliminal ? 0.08 : 2.4;
-      const tHold = face.subliminal ? 0.34 : 7.6;
-      const tEnd  = face.subliminal ? 0.55 : 10.4;
-
-      if (face.timer >= tEnd) {
-        face.active = false;
-        face.timer = face.subliminal ? (5 + Math.random() * 6) : (10 + Math.random() * 9);
-      } else {
-        const pts = MATRIX_FACES[face.faceIdx];
-        const faceScale = face.subliminal ? 0.85 : 0.96;
-        const breathe = 1 + 0.03 * Math.sin(face.timer * 2.4);
-        const creepZ = face.subliminal ? 0 : 0.78 * smoothstep(face.timer / tHold);
-        const formU = smoothstep(face.timer / tForm);
-        const dissT = face.timer > tHold ? (face.timer - tHold) / (tEnd - tHold) : 0;
-        const gAlpha = face.subliminal
-          ? 0.42 * (1 - dissT)
-          : (face.timer < 0.6 ? face.timer / 0.6 : (dissT > 0 ? 1 - smoothstep(dissT) : 1));
-
-        const cwx = face.ax - camX, cwy = face.ay - camY, cwz = face.az - creepZ;
-        const cx1 =  cwx * cyY + cwz * syY;
-        const cz1 = -cwx * syY + cwz * cyY;
-        const cy2 =  cwy * cpP + cz1 * spP;
-        const cz2 = -cwy * spP + cz1 * cpP;
-        const fcx = cx1 * crR - cy2 * srR;
-        const fcy = cx1 * srR + cy2 * crR;
-        const fcz = Math.max(Z_NEAR + 0.45, cz2);
-
-        const jYaw = (glitching || Math.random() < 0.035) ? (Math.random() * 2 - 1) * 0.09 : 0;
-        const jPit = (glitching || Math.random() < 0.035) ? (Math.random() * 2 - 1) * 0.06 : 0;
-        const lookYaw = Math.atan2(fcx, fcz) + jYaw;
-        const lookPit = -Math.atan2(fcy, Math.hypot(fcx, fcz)) + jPit;
-        const cLY = Math.cos(lookYaw), sLY = Math.sin(lookYaw);
-        const cLP = Math.cos(lookPit), sLP = Math.sin(lookPit);
-
-        for (let i = 0; i < pts.length; i++) {
-          const pt = pts[i], p = face.parts[i];
-          p.mutTimer -= dt;
-          if (p.mutTimer <= 0) {
-            p.mutTimer = 0.04 + Math.random() * 0.09;
-            p.glyph = (Math.random() * GLYPHS.length) | 0;
-          }
-
-          const tx = pt.x * faceScale * breathe;
-          const ty = pt.y * faceScale * breathe;
-          const tz = -pt.z * faceScale;
-          let lx, ly, lz;
-          if (face.timer < tForm && !face.subliminal) {
-            lx = p.sx + (tx - p.sx) * formU;
-            ly = p.sy + (ty - p.sy) * formU;
-            lz = p.sz + (tz - p.sz) * formU;
-          } else if (face.timer <= tHold) {
-            lx = tx; ly = ty; lz = tz;
-          } else {
-            const df = face.timer - tHold;
-            lx = tx + Math.sin(i * 2.3 + df * 5) * 0.14 * df;
-            ly = ty + p.fallV * df * df * 0.65;
-            lz = tz + 0.25 * df;
-          }
-
-          const py1 =  ly * cLP - lz * sLP;
-          const pz1 =  ly * sLP + lz * cLP;
-          const px2 =  lx * cLY + pz1 * sLY;
-          const pz2 = -lx * sLY + pz1 * cLY;
-          const x3 = fcx + px2, y3 = fcy + py1, z2 = fcz + pz2;
-          if (z2 < Z_NEAR) continue;
-
+      for (let st = 0; st < 18; st++) {
+        const sh = hash32((st * 7919 + 1337) ^ eSalt);
+        const bAng = ((sh & 0xffff) / 65536) * 6.2831853;
+        const spd = 1.45 + (((sh >>> 16) & 0xff) / 255) * 0.95;
+        const zHead = 18 - ((sc.wormholeScroll * spd + (sh % 180) * 0.1) % 18);
+        const rS = 0.85 + (((sh >>> 8) & 0xff) / 255) * 0.72;
+        for (let k = 0; k < 7; k++) {
+          const zLoc = zHead + k * 0.36, z2 = zLoc + zBase + Z_NEAR;
+          if (z2 < Z_NEAR + 0.06 || z2 > 22) continue;
           const invZ = 1 / z2;
-          let sx = cx + x3 * fov * invZ;
-          const sy = cy + y3 * fov * invZ;
-          const pxSize = 0.078 * fov * invZ;
-          const inTear = glitching && sy >= glitch.sliceY && sy <= glitch.sliceY + glitch.sliceH;
-          if (inTear) sx += glitch.shearX;
-          if (sx < -pxSize || sx > w + pxSize || sy < -pxSize || sy > h + pxSize) continue;
-
-          const a = gAlpha * (pt.tier === 3 ? 0.98 : (pt.tier === 2 ? 0.78 : 0.50));
-          if (pt.tier >= 2 && pxSize > 14) {
-            drawSprite(sprites[0][p.glyph], sx - (sx - cx) * 0.015, sy - (sy - cy) * 0.015, pxSize * 0.96, a * 0.55);
-          }
-          if ((glitching || face.subliminal) && pt.tier === 3) {
-            drawSprite(sprites[4][p.glyph], sx + 9, sy - 2, pxSize * 1.03, a * 0.50);
-          }
-          const dTier = (inTear && Math.random() < 0.35) ? 4 : pt.tier;
-          drawSprite(sprites[dTier][p.glyph], sx, sy, pxSize, a);
+          const ang = bAng + zLoc * 0.22 * reboot.spinDir + sc.wormholeSpin * 0.85;
+          const sx = sc.cx + (sc.wormholeBendX * zLoc * 0.42 + Math.cos(ang) * rS) * sc.fov * invZ;
+          const sy = sc.cy + sc.wormholeScreenYOff * viewH + (sc.wormholeBendY * zLoc * 0.42 + Math.sin(ang) * rS) * sc.fov * invZ;
+          const px = (k === 0 ? 0.24 : 0.16) * sc.fov * invZ;
+          const fade = (1 - k / 7) * smoothstep((z2 - Z_NEAR) / 0.45) * (1 - smoothstep((z2 - 12) / 10));
+          emitSprite(k === 0 ? ((sh & 3) === 0 ? 4 : 3) : 2, hash32(sh ^ (k * 193 + tickFast)) % NUM_GLYPHS,
+                     sx, sy, px, fade * 0.96 * sc.wormholeAlpha, z2);
         }
       }
     }
 
-    // Ghost whispers
-    if (!whisper.active) {
-      whisper.timer -= dt;
-      if (whisper.timer <= 0) {
-        whisper.active = true;
-        whisper.idx = (Math.random() * GHOST_WHISPERS.length) | 0;
-        whisper.timer = 0;
-        whisper.duration = 1.6 + Math.random() * 1.4;
-        whisper.nx = 0.14 + Math.random() * 0.56;
-        whisper.ny = 0.18 + Math.random() * 0.64;
+    /* 3D Matrix Rain Streams */
+    if (sc.rainVis > 0.005) {
+      for (let i = 0; i < activeStreams; i++) {
+        const s = streams[i];
+        if (s.camZ < Z_NEAR || s.camZ > Z_FAR + 1) continue;
+        const dn = clamp(1 - (s.camZ - Z_NEAR) / (Z_FAR - Z_NEAR), 0, 1);
+        for (let k = TAIL_LEN - 1; k >= 0; k--) {
+          worldToCam(s.x, s.y - k * s.spacing, s.z);
+          if (w2cZ < Z_NEAR) continue;
+          const invZ = 1 / w2cZ;
+          const sx = sc.cx + w2cX * sc.fov * invZ, sy = sc.cy + w2cY * sc.fov * invZ;
+          const px = 0.118 * sc.fov * invZ;
+          if (sx < -px || sx > viewW + px || sy < -px || sy > viewH + px) continue;
+          let a = (1 - k / TAIL_LEN) * (0.22 + 0.72 * dn) * smoothstep((w2cZ - Z_NEAR) / 0.70) * sc.rainVis;
+          if (px > 48) a *= 1 - smoothstep((px - 48) / 36);
+          const gidx = s.glyphs[k];
+          if (px > 20 && a > 0.22 && cfg.quality > 0) {
+            emitSprite(0, gidx, sx - (sx - sc.cx) * 0.018 * dn, sy - (sy - sc.cy) * 0.018 * dn, px * 0.94, a * 0.48, w2cZ + 0.02);
+          }
+          emitSprite(k === 0 ? 3 : (k <= 3 && dn > 0.35 ? 2 : 1), gidx, sx, sy, px, a, w2cZ);
+        }
       }
-    } else {
-      whisper.timer += dt;
-      if (whisper.timer >= whisper.duration) {
-        whisper.active = false;
-        whisper.timer = 9 + Math.random() * 11;
+    }
+
+    /* Haunted Viewer-Tracking 3D Matrix Faces (only during normal flight) */
+    if (rph === RB_IDLE) {
+      if (!face.active) {
+        face.timer -= dt;
+        if (face.timer <= 0) {
+          let idx = randInt(MATRIX_FACES.length);
+          if (idx === face.lastIdx) idx = (idx + 1) % MATRIX_FACES.length;
+          face.active = true; face.idx = idx; face.lastIdx = idx; face.timer = 0;
+          face.subliminal = face.lastIdx !== -1 && rand01() < 0.28;
+          face.ax = face.subliminal ? ((rand01() < 0.5 ? -1 : 1) * (0.65 + rand01() * 0.4)) : ((rand01() * 2 - 1) * 0.25);
+          face.ay = -0.08; face.az = 2.45;
+          const pts = MATRIX_FACES[idx];
+          for (let i = 0; i < pts.length; i++) {
+            const fp = faceParts[i], pt = pts[i];
+            fp.sx = pt.x * 1.15 + (rand01() * 2 - 1) * 1.1;
+            fp.sy = pt.y * 1.15 - 1.2 - rand01() * 1.6;
+            fp.sz = (rand01() * 2 - 1) * 1.4;
+            fp.fallV = 0.75 + rand01() * 0.95;
+            fp.glyph = randInt(NUM_GLYPHS);
+            fp.mutTimer = rand01() * 0.1;
+          }
+        }
       } else {
-        const u = whisper.timer / whisper.duration;
-        const wa = (u < 0.2 ? u / 0.2 : (u > 0.75 ? (1 - u) / 0.25 : 1)) * (glitching ? 0.62 : 0.42);
-        let msg = GHOST_WHISPERS[whisper.idx];
-        if (glitching || Math.random() < 0.22) {
-          const pos = (Math.random() * msg.length) | 0;
-          if (msg[pos] !== ' ') msg = msg.slice(0, pos) + ((Math.random() * 10) | 0) + msg.slice(pos + 1);
+        face.timer += dt;
+        const tForm = face.subliminal ? 0.08 : 2.4, tHold = face.subliminal ? 0.34 : 7.6, tEnd = face.subliminal ? 0.55 : 10.4;
+        if (face.timer >= tEnd) {
+          face.active = false; face.timer = face.subliminal ? (6 + rand01() * 6) : (12 + rand01() * 10);
+        } else {
+          const pts = MATRIX_FACES[face.idx];
+          const formU = smoothstep(face.timer / tForm);
+          const dissT = face.timer > tHold ? (face.timer - tHold) / (tEnd - tHold) : 0;
+          const gA = face.subliminal ? 0.42 * (1 - dissT) : (face.timer < 0.6 ? face.timer / 0.6 : (dissT > 0 ? 1 - smoothstep(dissT) : 1));
+          const fcz = Math.max(Z_NEAR + 0.45, face.az - (face.subliminal ? 0 : 0.78 * smoothstep(face.timer / tHold)));
+          const ly = Math.atan2(face.ax, fcz), lp = -Math.atan2(face.ay, Math.hypot(face.ax, fcz));
+          const cLY = Math.cos(ly), sLY = Math.sin(ly), cLP = Math.cos(lp), sLP = Math.sin(lp);
+          const scF = (face.subliminal ? 0.85 : 0.96) * (1 + 0.03 * Math.sin(face.timer * 2.4));
+          for (let i = 0; i < pts.length; i++) {
+            const pt = pts[i], fp = faceParts[i];
+            fp.mutTimer -= dt;
+            if (fp.mutTimer <= 0) { fp.mutTimer = 0.05 + rand01() * 0.09; fp.glyph = randInt(NUM_GLYPHS); }
+            const tx = pt.x * scF, ty = pt.y * scF, tz = -pt.z * scF;
+            let lx, ly1, lz;
+            if (face.timer < tForm && !face.subliminal) {
+              lx = fp.sx + (tx - fp.sx) * formU; ly1 = fp.sy + (ty - fp.sy) * formU; lz = fp.sz + (tz - fp.sz) * formU;
+            } else if (face.timer <= tHold) { lx = tx; ly1 = ty; lz = tz; }
+            else { const df = face.timer - tHold; lx = tx + Math.sin(i * 2.3 + df * 5) * 0.14 * df; ly1 = ty + fp.fallV * df * df * 0.65; lz = tz + 0.25 * df; }
+            const py1 = ly1 * cLP - lz * sLP, pz1 = ly1 * sLP + lz * cLP;
+            const px2 = lx * cLY + pz1 * sLY, pz2 = -lx * sLY + pz1 * cLY;
+            const z2 = fcz + pz2;
+            if (z2 < Z_NEAR) continue;
+            const invZ = 1 / z2;
+            const sx = sc.cx + (face.ax + px2) * sc.fov * invZ, sy = sc.cy + (face.ay + py1) * sc.fov * invZ;
+            const px = 0.078 * sc.fov * invZ;
+            emitSprite(pt.tier, fp.glyph, sx, sy, px, gA * (pt.tier === 3 ? 0.98 : (pt.tier === 2 ? 0.78 : 0.50)), z2);
+          }
         }
-        const wx = whisper.nx * w + (glitching ? glitch.shearX * 0.5 : 0);
-        const wy = whisper.ny * h;
-        ctx.font = 'bold 24px "JetBrains Mono", "Cascadia Code", ui-monospace, monospace';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.globalAlpha = wa * 0.55;
-        ctx.fillStyle = '#f43f94';
-        ctx.fillText(msg, wx + 3, wy + 1);
-        ctx.globalAlpha = wa;
-        ctx.fillStyle = '#e9d5ff';
-        ctx.fillText(msg, wx, wy);
       }
     }
 
-    // Glitch tear / micro-blackout overlay
-    if (glitching) {
-      ctx.globalAlpha = 1;
-      if (glitch.blackout) {
-        ctx.fillStyle = 'rgba(2,0,6,0.55)';
-        ctx.fillRect(0, 0, w, h);
+    /* Crash scanline-tear distortion on projected sprites */
+    if (sc.crashSeverity > 0.22 && sprCount > 0) {
+      const sev = sc.crashSeverity, tk = sc.tearTick;
+      for (let i = 0; i < sprCount; i++) {
+        const off = i * 8;
+        const band = (sprRaw[off + 1] / 36) | 0;
+        const bh = hash32(band ^ Math.imul(tk, 2654435761));
+        if ((bh % 100) < sev * 42) {
+          sprRaw[off] += ((((bh >>> 8) & 255) / 127.5) - 1.0) * 58 * sev;
+          if ((bh & 7) === 0 && sev > 0.55) {
+            const slot = 4 * NUM_GLYPHS + (sprRaw[off + 7] | 0);
+            sprRaw[off + 4] = UV_U0[slot];
+            sprRaw[off + 5] = UV_V0[slot];
+          }
+        }
       }
-      ctx.fillStyle = 'rgba(244,63,148,0.16)';
-      ctx.fillRect(0, glitch.sliceY, w, 3);
-      ctx.fillStyle = 'rgba(216,180,254,0.12)';
-      ctx.fillRect(0, glitch.sliceY + glitch.sliceH, w, 2);
     }
 
-    ctx.globalAlpha = 1;
-    requestAnimationFrame(frame);
+    /* O(N) 256-bucket back-to-front depth sort (zero allocations!) */
+    bucketCnt.fill(0);
+    const invNear = 1.0 / (Z_NEAR + 2.5), invFar = 1.0 / (Z_CITY_FAR + 2.5), invSpan = 1.0 / (invNear - invFar);
+    for (let i = 0; i < sprCount; i++) {
+      const z = sprRaw[i * 8 + 6];
+      const b = z <= Z_NEAR ? 255 : (z >= Z_CITY_FAR ? 0 : (((1.0 / (z + 2.5) - invFar) * invSpan * 255) | 0));
+      bucketCnt[b < 0 ? 0 : (b > 255 ? 255 : b)]++;
+    }
+    let acc = 0;
+    for (let b = 0; b < DEPTH_BUCKETS; b++) { bucketOff[b] = acc; acc += bucketCnt[b]; }
+    const bFar  = (((1.0 / (14.0 + 2.5) - invFar) * invSpan * 255) | 0);
+    const bNear = (((1.0 / (4.2 + 2.5) - invFar) * invSpan * 255) | 0);
+    depthSplitFar  = bucketOff[clamp(bFar, 0, 255)];
+    depthSplitNear = bucketOff[clamp(bNear, 0, 255)];
+
+    for (let i = 0; i < sprCount; i++) {
+      const src = i * 8;
+      const z = sprRaw[src + 6];
+      const b = clamp(z <= Z_NEAR ? 255 : (z >= Z_CITY_FAR ? 0 : (((1.0 / (z + 2.5) - invFar) * invSpan * 255) | 0)), 0, 255);
+      const dst = bucketOff[b]++ * 8;
+      sprSorted[dst]     = sprRaw[src];
+      sprSorted[dst + 1] = sprRaw[src + 1];
+      sprSorted[dst + 2] = sprRaw[src + 2];
+      sprSorted[dst + 3] = sprRaw[src + 3];
+      sprSorted[dst + 4] = sprRaw[src + 4];
+      sprSorted[dst + 5] = sprRaw[src + 5];
+      sprSorted[dst + 6] = 0;
+      sprSorted[dst + 7] = 0;
+    }
   }
-  requestAnimationFrame(frame);
+
+  function drawSpriteSlice(start, count) {
+    if (count <= 0) return;
+    gl.useProgram(sprProg);
+    gl.uniform2f(uSpr.u_res, viewW, viewH);
+    gl.uniform2f(uSpr.u_uv_span, UV_SPAN_X, UV_SPAN_Y);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+    gl.uniform1i(uSpr.u_tex, 0);
+    gl.bindVertexArray(sprVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, sprVbo);
+    const off = start * 32;
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, off);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, off + 16);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+  }
+
+  function drawCloudSlice(start, count) {
+    if (count <= 0) return;
+    gl.useProgram(clProg);
+    gl.uniform2f(uCl.u_res, viewW, viewH);
+    gl.uniform1f(uCl.u_time, elapsed);
+    gl.uniform3fv(uCl.u_c_top, theme.tier[3]);
+    gl.uniform3fv(uCl.u_c_mid, theme.tier[2]);
+    gl.uniform3fv(uCl.u_c_bot, theme.voidC);
+    gl.uniform3fv(uCl.u_c_glitch, theme.tier[4]);
+    gl.bindVertexArray(clVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, clVbo);
+    const off = start * 32;
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, off);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, off + 16);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+  }
+
+  function renderGL() {
+    if (contextLost) return;
+    if (whisper.active && whisper.dirty) bakeWhisperTex();
+    if (sc.showRebootUi && sc.rebootUiStage > 0) bakeRebootUiTex(sc.rebootUiStage);
+
+    gl.viewport(0, 0, viewW, viewH);
+    gl.disable(gl.BLEND);
+    gl.useProgram(bgProg);
+    gl.uniform2f(uBg.u_res, viewW, viewH);
+    gl.uniform3fv(uBg.u_void_c, theme.voidC);
+    gl.uniform3fv(uBg.u_void_m, theme.voidM);
+    gl.uniform3fv(uBg.u_void_e, theme.voidE);
+    gl.uniform3fv(uBg.u_halo, theme.halo);
+    gl.uniform3fv(uBg.u_primary, theme.tier[2]);
+    gl.uniform3fv(uBg.u_bright, theme.tier[3]);
+    gl.uniform3fv(uBg.u_glitch, theme.tier[4]);
+    gl.uniform1f(uBg.u_time, elapsed);
+    gl.uniform1f(uBg.u_yaw, sc.yaw);
+    gl.uniform1f(uBg.u_pitch, sc.pitch);
+    gl.uniform2f(uBg.u_roll, sc.crRol, sc.srRol);
+    gl.uniform1f(uBg.u_wormhole, sc.wormholeAlpha);
+    gl.uniform2f(uBg.u_wh_center, sc.wormholeBendX * 0.22, sc.wormholeScreenYOff + sc.wormholeBendY * 0.22);
+    gl.uniform1f(uBg.u_wh_spin, sc.wormholeSpin);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    if (sprCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, sprVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, sprSorted, 0, sprCount * 8);
+    }
+    if (cloudCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, clVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, cloudRaw, 0, cloudCount * 8);
+    }
+
+    drawSpriteSlice(0, depthSplitFar);
+    drawCloudSlice(0, cloudCount);
+    drawSpriteSlice(depthSplitFar, depthSplitNear - depthSplitFar);
+    drawSpriteSlice(depthSplitNear, sprCount - depthSplitNear);
+
+    if (sc.showWhisper && whisper.w > 0) {
+      gl.useProgram(quadProg);
+      gl.uniform2f(uQuad.u_res, viewW, viewH);
+      gl.uniform4f(uQuad.u_rect, sc.whisperX, sc.whisperY, whisper.w, whisper.h);
+      gl.uniform2f(uQuad.u_uv_max, whisper.w / whisperCanvas.width, whisper.h / whisperCanvas.height);
+      gl.uniform1f(uQuad.u_alpha, sc.whisperAlpha);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, whisperTex);
+      gl.uniform1i(uQuad.u_tex, 0);
+      gl.bindVertexArray(emptyVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    gl.useProgram(postProg);
+    gl.uniform2f(uPost.u_res, viewW, viewH);
+    gl.uniform3fv(uPost.u_void_e, theme.voidE);
+    gl.uniform3fv(uPost.u_tier4, theme.tier[4]);
+    gl.uniform3fv(uPost.u_tier3, theme.tier[3]);
+    gl.uniform3fv(uPost.u_halo, theme.halo);
+    gl.uniform3fv(uPost.u_primary, theme.tier[2]);
+    gl.uniform1f(uPost.u_glitch, sc.glitching ? 1 : 0);
+    gl.uniform1f(uPost.u_blackout, glitch.blackout ? 1 : 0);
+    gl.uniform1f(uPost.u_slice_y, glitch.sliceY);
+    gl.uniform1f(uPost.u_slice_h, glitch.sliceH);
+    gl.uniform1f(uPost.u_tide_alpha, sc.tideAlpha);
+    gl.uniform1f(uPost.u_vig_alpha, sc.vigAlpha);
+    gl.uniform1f(uPost.u_cloud_veil, sc.cloudImm);
+    gl.uniform1f(uPost.u_cloud_tint, sc.cloudTint);
+    gl.uniform1f(uPost.u_time, elapsed);
+    gl.uniform1f(uPost.u_crash, sc.crashSeverity);
+    gl.uniform1f(uPost.u_crt_collapse, sc.crtCollapse);
+    gl.uniform1f(uPost.u_flash, sc.flashAlpha);
+    gl.uniform1f(uPost.u_blackout_full, sc.blackoutAlpha);
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    if (sc.showRebootUi && rebootUiW > 0 && sc.rebootUiAlpha > 0.01) {
+      const isPanic = sc.rebootUiStage < 10;
+      let rx = isPanic ? (viewW - rebootUiW) * 0.5 : viewW * 0.07;
+      const ry = isPanic ? viewH * 0.14 : viewH * 0.12;
+      if (isPanic && sc.crashSeverity > 0.25) rx += (((hash32(sc.tearTick * 313) % 21) - 10) * sc.crashSeverity);
+      gl.useProgram(quadProg);
+      gl.uniform2f(uQuad.u_res, viewW, viewH);
+      gl.uniform4f(uQuad.u_rect, rx, ry, rebootUiW, rebootUiH);
+      gl.uniform2f(uQuad.u_uv_max, rebootUiW / OVERLAY_W, rebootUiH / OVERLAY_H);
+      gl.uniform1f(uQuad.u_alpha, sc.rebootUiAlpha);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, rebootTex);
+      gl.uniform1i(uQuad.u_tex, 0);
+      gl.bindVertexArray(emptyVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  }
+
+  /* ---- Consistent Low-Load Frame Pacer & Automatic Sleep/Visibility Pause ---- */
+  let rafId = 0, lastDrawTs = 0, lastSimTs = 0;
+
+  function schedule() {
+    if (!rafId && !cfg.paused && !document.hidden && !contextLost) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+
+  function stopLoop() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  }
+
+  function tick(now) {
+    rafId = 0;
+    if (cfg.paused || document.hidden || contextLost) return;
+    rafId = requestAnimationFrame(tick);
+
+    const intervalMs = 1000.0 / Math.max(15, cfg.targetFps);
+    if (lastDrawTs && (now - lastDrawTs) < (intervalMs - 1.5)) return;
+    lastDrawTs = now;
+
+    let dt = lastSimTs ? (now - lastSimTs) / 1000.0 : (intervalMs / 1000.0);
+    lastSimTs = now;
+    if (dt <= 0 || dt > 0.10) dt = intervalMs / 1000.0;
+
+    updateAndProject(dt);
+    renderGL();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { stopLoop(); }
+    else { lastDrawTs = 0; lastSimTs = 0; schedule(); }
+  });
+
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    stopLoop();
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    initGL();
+    resizeCanvas();
+    lastDrawTs = 0; lastSimTs = 0;
+    schedule();
+  });
+
+  window.addEventListener('resize', resizeCanvas);
+
+  /* ---- Live Settings API (Lively Wallpaper, Wallpaper Engine, macOS & Windows Hosts) ---- */
+  const FPS_CHOICES = [30, 45, 60];
+
+  const api = {
+    setTheme(idx) { cfg.themePreset = clamp(idx | 0, 0, 5); applyTheme(); },
+    setCustomColor(hex) { cfg.customHex = hex; cfg.themePreset = 5; applyTheme(); },
+    setFps(fps) { cfg.targetFps = clamp(fps | 0, 15, 120); },
+    setQuality(q) { cfg.quality = clamp(q | 0, 0, 2); resizeCanvas(); },
+    setCity(v) { cfg.showCity = !!v; },
+    setClouds(v) { cfg.showClouds = !!v; },
+    setReboot(v) { cfg.enableReboot = !!v; },
+    setRebootInterval(sec) {
+      const s = clamp(sec | 0, 60, 1800);
+      cfg.rebootMinSec = s;
+      cfg.rebootMaxSec = s * 2;
+      if (!reboot.active && reboot.nextTimer > cfg.rebootMaxSec) {
+        reboot.nextTimer = cfg.rebootMinSec + rand01() * (cfg.rebootMaxSec - cfg.rebootMinSec);
+      }
+    },
+    triggerReboot() { startHardReboot(); },
+    setPaused(p) {
+      cfg.paused = !!p;
+      if (cfg.paused) stopLoop();
+      else { lastDrawTs = 0; lastSimTs = 0; schedule(); }
+    },
+  };
+  window.ghostMatrixAPI = api;
+
+  /* Lively Wallpaper property bridge */
+  window.livelyPropertyListener = (name, val) => {
+    if (name === 'themePreset') api.setTheme(val);
+    else if (name === 'customColor') { cfg.customHex = val; if (cfg.themePreset === 5) applyTheme(); }
+    else if (name === 'targetFps') api.setFps(FPS_CHOICES[val] || 45);
+    else if (name === 'quality') api.setQuality(val);
+    else if (name === 'showCity') api.setCity(val);
+    else if (name === 'showClouds') api.setClouds(val);
+    else if (name === 'enableReboot') api.setReboot(val);
+    else if (name === 'rebootInterval') api.setRebootInterval(val);
+    else if (name === 'triggerReboot') api.triggerReboot();
+  };
+
+  /* Wallpaper Engine property bridge */
+  window.wallpaperPropertyListener = {
+    applyUserProperties(props) {
+      if (props.themepreset) api.setTheme(parseInt(props.themepreset.value, 10));
+      if (props.customcolor) {
+        const rgb = props.customcolor.value.split(' ').map(Number);
+        if (rgb.length === 3) {
+          cfg.customHex = rgb01ToHex(rgb);
+          if (cfg.themePreset === 5) applyTheme();
+        }
+      }
+      if (props.targetfps) api.setFps(FPS_CHOICES[parseInt(props.targetfps.value, 10)] || 45);
+      if (props.quality) api.setQuality(parseInt(props.quality.value, 10));
+      if (props.showcity) api.setCity(props.showcity.value);
+      if (props.showclouds) api.setClouds(props.showclouds.value);
+      if (props.enablereboot) api.setReboot(props.enablereboot.value);
+      if (props.rebootinterval) api.setRebootInterval(props.rebootinterval.value);
+    },
+    setPaused(isPaused) { api.setPaused(isPaused); }
+  };
+
+  /* Boot engine (render 1st frame synchronously so there is zero startup flash!) */
+  initGL();
+  resizeCanvas();
+  initWorld(0.0);
+  if (cfg.rebootNow) startHardReboot();
+  updateAndProject(0.033);
+  renderGL();
+  schedule();
 })();
 </script>
 </body>
