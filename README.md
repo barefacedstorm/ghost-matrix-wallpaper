@@ -1,8 +1,8 @@
 # Ghost Matrix 3D Wallpaper v2.0
 
-<img width="2560" height="1600" alt="Ghost Matrix 3D Wallpaper" src="https://github.com/user-attachments/assets/547db285-63e9-4d33-80a8-2c247ddc9960" />
+<img width="768" height="432" alt="Ghost Matrix 3D Wallpaper v2.0 in Motion — 3D Glyph Megacity, Volumetric Clouds, Haunted Matrix Face & Hard Reboot Wormhole" src="assets/preview.webp" />
 
-![Ghost Matrix 3D Wallpaper Preview](assets/preview.gif)
+*Live capture from the v2.0 engine: 3D pure-glyph Matrix Megacity flythrough, glowing volumetric clouds, haunted 3D Matrix faces, and periodic Hard Reboot wormhole plunge.*
 
 A free, cross-platform, hardware-accelerated **3D Matrix Megacity & Haunted Rain** live wallpaper for **Linux, Windows, and macOS** — engineered for **zero memory leaks**, **flat RAM**, **consistent frame pacing**, and **low CPU/GPU load**.
 
